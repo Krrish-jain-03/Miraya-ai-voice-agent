@@ -58,7 +58,7 @@ class Counter(logging.Handler):
         msg = record.getMessage()
         self.cuts += "run-on reply cut" in msg
         self.tool_errors += "ToolError while executing tool" in msg
-        self.rate_limited += "rate limited" in msg
+        self.rate_limited += "retrying in" in msg  # the SDK logs each failed attempt this way
 
 
 class Pacer:
