@@ -258,3 +258,12 @@ Template:
 - **Alternatives rejected:** Cutting character by character (it left "Have any" at the end of a booking confirmation in the 20-scenario run); asking the model to stop (the same defect appeared even with low randomness and reasoning effort).
 - **Why:** In streaming, a cut mid-sentence can't be taken back, so only complete sentences should go out.
 - **Measurable impact:** In the run that showed the fragment, correct_twice now ends cleanly. The first sentence reaches TTS about one sentence-length later than before, which I still need to measure in voice mode. Tests: 39 in test_receptionist.py, including a "Have any" case.
+
+## D-028: Tool values must come from what the caller said; a question ends the model's turn
+
+- **Date:** 2026-12-01
+- **Phase:** 5 (found in the first live call after Phase 4 prep)
+- **Decision:** (1) In `llm_node`, if the model's reply contains a question and a tool call, the tool call is dropped, so the caller's answer comes first. (2) `prepare_booking` and `prepare_reschedule` ignore a doctor whose name the caller never said, and code then asks or auto-picks the only option. (3) Every tool that takes a phone number refuses one whose last 10 digits are not in the caller's own words (spelled-out digits count).
+- **Alternatives rejected:** More prompt wording (the model already had "never call a tool until you have every value" and still guessed); checking only the final read-back (it comes after the wrong choice has been made for the caller).
+- **Why:** In the live call, the agent asked "Dr. Sharma or Dr. Nair?" and about half a second later called `prepare_booking` with Sharma, answering its own question. Code can check that a value appears in the transcript. The model can't be forced to.
+- **Measurable impact:** 3 new unit tests (42 in test_receptionist.py). The scenario check on 7 affected scenarios could not run because the Groq daily limit on gpt-oss-120b is used up.

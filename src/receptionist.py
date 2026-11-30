@@ -191,6 +191,44 @@ async def guarded(ctx: RunContext[CallState], fn, filler: str = "One moment whil
         ) from None
 
 
+WORD_DIGITS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+               "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}  # fmt: skip
+
+
+def caller_said(ctx: RunContext[CallState]) -> str:
+    """Everything the caller has said so far, lower-cased: the only ground truth for tool values."""
+    items = ctx.session.history.items
+    return " ".join(
+        (m.text_content or "") for m in items
+        if getattr(m, "type", "") == "message" and m.role == "user"
+    ).lower()  # fmt: skip
+
+
+def digits_said(said: str) -> str:
+    """The digits in the caller's words, also when STT wrote them out ("nine eight ...")."""
+    words = re.sub(r"[a-z]+", lambda w: WORD_DIGITS.get(w.group(), " "), said)
+    return re.sub(r"\D", "", words)
+
+
+def require_heard_phone(ctx: RunContext[CallState], phone: str) -> None:
+    """A phone number the caller never said (a model guess or slip) never reaches the database."""
+    wanted = re.sub(r"\D", "", phone)[-10:]
+    if len(wanted) < 10 or wanted not in digits_said(caller_said(ctx)):
+        raise ToolError(
+            "That phone number is not what the caller said. Ask them to say their number again."
+        )
+
+
+def heard_doctor(ctx: RunContext[CallState], doctor: str | None) -> str | None:
+    """The doctor only if the caller named one. Otherwise None, and code asks or auto-picks."""
+    if not doctor:
+        return None
+    words = re.findall(r"[a-z]+", doctor.lower())
+    names = [t for t in words if t not in ("dr", "doctor") and len(t) > 2]
+    said = caller_said(ctx)
+    return doctor if any(t in said for t in names) else None
+
+
 async def stage(ctx: RunContext[CallState], make) -> None:
     """Validate a request, store it as THE pending action, and speak the read-back from code.
 
@@ -215,16 +253,22 @@ class Receptionist(Agent):
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         cutter = DraftCutter()
-        last_id = ""
+        last_id, asked = "", False
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             if isinstance(chunk, llm.ChatChunk):
                 last_id = chunk.id
                 if chunk.delta and chunk.delta.content:
                     was_cut = cutter.cut
                     chunk.delta.content = cutter.feed(chunk.delta.content) or None
+                    asked = asked or "?" in (chunk.delta.content or "")
                     if cutter.cut and not was_cut:
                         logger.info("run-on reply cut: the model started a second draft")
-            yield chunk  # tool calls and everything else pass through untouched
+                if asked and chunk.delta and chunk.delta.tool_calls:
+                    # The model asked the caller something AND acted in the same breath, so it
+                    # answered its own question. The caller's answer must come first.
+                    chunk.delta.tool_calls = []
+                    logger.info("tool call dropped: the model asked a question and did not wait")
+            yield chunk  # everything else passes through untouched
         if rest := cutter.flush():
             yield llm.ChatChunk(id=last_id, delta=llm.ChoiceDelta(role="assistant", content=rest))
 
@@ -257,6 +301,7 @@ class Receptionist(Agent):
     async def find_my_appointments(self, ctx: RunContext[CallState], phone: str, day: str) -> str:
         """The caller's booked appointments on one day. phone: digits the caller said.
         day: as the caller said it."""
+        require_heard_phone(ctx, phone)
         return await guarded(
             ctx, lambda p, c: appointments_text(p, c, phone, parse_day(day, today_in(c)))
         )
@@ -274,6 +319,8 @@ class Receptionist(Agent):
     ) -> None:
         """Step 1 of booking; saves nothing, speaks the read-back. Call only with service, day,
         time, name and phone as the caller said them. doctor: only if the caller named one."""
+        require_heard_phone(ctx, phone)
+        doctor = heard_doctor(ctx, doctor)  # never a doctor the caller did not name
         await stage(
             ctx,
             lambda p, c: actions.prepare_booking(
@@ -286,6 +333,7 @@ class Receptionist(Agent):
         self, ctx: RunContext[CallState], appointment_id: int, phone: str
     ) -> None:
         """Step 1 of cancelling; saves nothing, speaks the read-back. appointment_id: from lookup"""
+        require_heard_phone(ctx, phone)
         await stage(ctx, lambda p, c: actions.prepare_cancel(p, c, appointment_id, phone))
 
     @function_tool
@@ -300,6 +348,8 @@ class Receptionist(Agent):
     ) -> None:
         """Step 1 of moving an appointment to day and at_time, as the caller said them; saves
         nothing and speaks the read-back. doctor: only if the caller wants a different one."""
+        require_heard_phone(ctx, phone)
+        doctor = heard_doctor(ctx, doctor)
         await stage(
             ctx,
             lambda p, c: actions.prepare_reschedule(

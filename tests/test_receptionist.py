@@ -15,7 +15,7 @@ import asyncpg
 import pytest
 from dbutil import FakePool, seeded_schema
 from dotenv import load_dotenv
-from livekit.agents import StopResponse, ToolError, llm
+from livekit.agents import Agent, StopResponse, ToolError, llm
 
 from receptionist import (
     BASE_INSTRUCTIONS,
@@ -52,9 +52,14 @@ class FakeSpeech:
         return self._done
 
 
+HEARD = "sharma mehta nair 98765 43210 9876500004 9876500001 9123456780"  # what the callers said
+
+
 class StubSession:
-    def __init__(self, speech_done=True, interrupted=False):
+    def __init__(self, speech_done=True, interrupted=False, heard=HEARD):
         self.said, self.speech_done, self.interrupted = [], speech_done, interrupted
+        message = SimpleNamespace(type="message", role="user", text_content=heard)
+        self.history = SimpleNamespace(items=[message])
 
     def say(self, text, *, allow_interruptions=True, **kwargs):
         self.said.append((text, allow_interruptions))
@@ -440,3 +445,49 @@ def test_a_second_draft_is_cut_but_the_first_is_kept(pieces, heard):
 def test_normal_replies_are_never_touched(reply):
     assert stream(reply) == reply
     assert stream(*reply) == reply  # even streamed one character at a time
+
+
+def test_a_doctor_the_caller_never_named_is_not_used_and_a_phone_they_never_said_is_refused(db):
+    async def go():
+        session = StubSession(heard="a consultation, 98765 43210")
+        agent, ctx, pool = await scenario(db, session=session)
+        try:
+            # the model guesses "sharma"; the caller never said it, so code asks which doctor
+            with pytest.raises(ToolError, match="Which doctor"):
+                await call(agent, "prepare_booking", ctx, **BOOKING)
+            with pytest.raises(ToolError, match="not what the caller said"):
+                await call(agent, "prepare_booking", ctx, **BOOKING | {"phone": "98765 43211"})
+            return ctx
+        finally:
+            await pool.close()
+
+    assert asyncio.run(go()).session.said == []  # nothing was read back
+
+
+def test_spelled_out_digits_count_as_heard():
+    from receptionist import digits_said
+
+    assert digits_said("my number is nine eight 7 six five oh zero zero one one") == "9876500011"
+
+
+def test_a_question_and_a_tool_call_in_one_reply_drops_the_tool_call(monkeypatch):
+    tool_call = llm.FunctionToolCall(name="prepare_booking", arguments="{}", call_id="c1")
+    chunks = [
+        llm.ChatChunk(id="1", delta=llm.ChoiceDelta(role="assistant", content="Sharma or Nair? ")),
+        llm.ChatChunk(id="1", delta=llm.ChoiceDelta(tool_calls=[tool_call])),
+    ]
+
+    async def fake_default(self, chat_ctx, tools, model_settings):
+        for c in chunks:
+            yield c
+
+    class Default:
+        llm_node = staticmethod(fake_default)
+
+    monkeypatch.setattr(Agent, "default", Default, raising=False)
+
+    async def go():
+        return [c async for c in Receptionist("x").llm_node(None, [], None)]
+
+    out = asyncio.run(go())
+    assert all(not c.delta.tool_calls for c in out if isinstance(c, llm.ChatChunk) and c.delta)
