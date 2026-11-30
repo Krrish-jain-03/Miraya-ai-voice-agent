@@ -408,7 +408,7 @@ def test_text_is_cleaned_before_it_reaches_the_voice(said, spoken):
 def stream(*pieces):
     """What the caller would hear when the model streams its reply in these pieces."""
     cutter = DraftCutter()
-    return "".join(cutter.feed(piece) for piece in pieces)
+    return "".join(cutter.feed(piece) for piece in pieces) + cutter.flush()
 
 
 @pytest.mark.parametrize(

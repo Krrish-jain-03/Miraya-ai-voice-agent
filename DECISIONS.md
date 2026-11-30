@@ -249,3 +249,12 @@ Template:
 - **Alternatives rejected:** `qwen/qwen3.8-27b`: full run 2/13. In the first 5 scenarios it told callers "Dr. Nair is a cardiologist and doesn't do blood tests" (a wrong claim about the doctor, which the tools never said) and then asked "which doctor?" again after the caller had named one. 7 more scenarios crashed on Groq 429s, so only the first 6 results count as model evidence. Prompt tokens were also 52% higher than gpt-oss. `gpt-oss-20b`: 429s and repeated tool errors in a 7-turn replay.
 - **Why:** The database decides pass or fail. Qwen was fast (P50 0.96 s) and wrote short replies (avg 11 output tokens), but it invented facts about doctors, and that is a correctness failure speed cannot offset.
 - **Measurable impact:** gpt-oss-120b: 9/13 on its first run, then 6/6 on the failed and control scenarios after the fixes in D-025. Still to run: all 13, then 40-50 scenarios.
+
+## D-027: DraftCutter releases only complete sentences
+
+- **Date:** 2026-11-30
+- **Phase:** 5
+- **Decision:** `DraftCutter` holds back the sentence being written and releases it when a real sentence break arrives. When it cuts a second draft, it drops the interrupted unfinished sentence. A flush at the end of the stream releases the final sentence. A lone fragment is kept only if nothing else was said, because silence is worse.
+- **Alternatives rejected:** Cutting character by character (it left "Have any" at the end of a booking confirmation in the 20-scenario run); asking the model to stop (the same defect appeared even with low randomness and reasoning effort).
+- **Why:** In streaming, a cut mid-sentence can't be taken back, so only complete sentences should go out.
+- **Measurable impact:** In the run that showed the fragment, correct_twice now ends cleanly. The first sentence reaches TTS about one sentence-length later than before, which I still need to measure in voice mode. Tests: 39 in test_receptionist.py, including a "Have any" case.

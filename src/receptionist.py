@@ -86,25 +86,46 @@ class DraftCutter:
         self._prev = ""
         self._word = 0  # letters in the current word
         self._before_dot = 0  # letters in the word before the last ".": tells "p.m." from "Booked."
+        self._held = ""  # the sentence still being written: spoken only once it is complete
+        self._said = False  # has any complete sentence gone out yet?
+
+    def _ends_sentence(self) -> bool:
+        return self._prev in ("?", "!") or (self._prev == "." and self._before_dot >= 2)
 
     def feed(self, text: str) -> str:
-        kept: list[str] = []
+        """Returns only COMPLETE sentences. A second draft is cut, and the unfinished sentence
+        it interrupted is dropped, so the caller never hears a dangling "Have any"."""
+        out: list[str] = []
         for ch in text:
             if self.cut:
                 break
-            full_stop = self._prev == "." and self._before_dot >= 2  # not "p.m." or "Dr."
-            ends_sentence = self._prev in ("?", "!") or full_stop
-            if (ends_sentence and (ch.isalpha() or ch == "(")) or ch == "\u2026" or (
+            if (self._ends_sentence() and (ch.isalpha() or ch == "(")) or ch == "…" or (
                 self._prev == "." and ch == "."
             ):
                 self.cut = True
+                if self._ends_sentence():
+                    out.append(self._held)  # the first draft was complete: keep it
+                elif not self._said and not out:
+                    out.append(self._held)  # nothing else to say: a fragment beats silence
+                self._held = ""
                 break
             if ch == ".":
                 self._before_dot = self._word
             self._word = self._word + 1 if ch.isalpha() else 0
+            if ch.isspace() and self._ends_sentence():
+                out.append(self._held + ch)  # a real sentence break: release the sentence
+                self._held = ""
+            else:
+                self._held += ch
             self._prev = ch
-            kept.append(ch)
-        return "".join(kept)
+        text_out = "".join(out)
+        self._said = self._said or bool(text_out.strip())
+        return text_out
+
+    def flush(self) -> str:
+        """End of the reply: whatever sentence was still being written is complete now."""
+        rest, self._held = ("" if self.cut else self._held), ""
+        return rest
 
 
 def make_llm(model: str = "openai/gpt-oss-120b") -> groq.LLM:
@@ -194,13 +215,18 @@ class Receptionist(Agent):
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         cutter = DraftCutter()
+        last_id = ""
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
-            if isinstance(chunk, llm.ChatChunk) and chunk.delta and chunk.delta.content:
-                was_cut = cutter.cut
-                chunk.delta.content = cutter.feed(chunk.delta.content) or None
-                if cutter.cut and not was_cut:
-                    logger.info("run-on reply cut: the model started a second draft")
+            if isinstance(chunk, llm.ChatChunk):
+                last_id = chunk.id
+                if chunk.delta and chunk.delta.content:
+                    was_cut = cutter.cut
+                    chunk.delta.content = cutter.feed(chunk.delta.content) or None
+                    if cutter.cut and not was_cut:
+                        logger.info("run-on reply cut: the model started a second draft")
             yield chunk  # tool calls and everything else pass through untouched
+        if rest := cutter.flush():
+            yield llm.ChatChunk(id=last_id, delta=llm.ChoiceDelta(role="assistant", content=rest))
 
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings):
         async def cleaned():
