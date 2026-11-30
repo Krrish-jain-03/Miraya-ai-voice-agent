@@ -259,3 +259,15 @@ def test_unclear_times_ask_again_without_demanding_a_format(said):
 
 def test_phone_is_spoken_digit_by_digit():
     assert spoken_phone("+919876543210") == "9 8 7 6 5 4 3 2 1 0"
+
+
+def test_the_doctor_is_chosen_when_only_one_offers_the_service(db):
+    p = run(db, lambda p, c: prepare_booking(p, c, "ultrasound", None, d(14), "13:00",
+                                             "Asha Rao", ASHA))  # fmt: skip
+    assert "Ultrasound with Dr. Rohan Mehta" in p.readback
+
+
+def test_the_caller_is_asked_which_doctor_when_several_offer_the_service(db):
+    with pytest.raises(ValueError, match="Which doctor.*Dr. Anita Sharma.*Dr. Priya Nair"):
+        run(db, lambda p, c: prepare_booking(p, c, "consultation", None, d(14), "09:00",
+                                             "Asha Rao", ASHA))  # fmt: skip

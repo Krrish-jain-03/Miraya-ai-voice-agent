@@ -134,3 +134,34 @@ def test_appointments_text_shows_only_this_phones_bookings(db):
     appt_id, mine, other = run(db, go)
     assert mine == f"{CONSULT} with {SHARMA} at 9:00 AM (id {appt_id})"
     assert other == "No booked appointments found for that number on Monday 13 January."
+
+
+def named(db, at_time, doctor="nair"):
+    return run(
+        db, lambda c, k: availability_text(c, k, "blood test", MONDAY, doctor, at_time=at_time)
+    )
+
+
+def test_a_named_time_gets_a_yes_or_no_not_just_samples(db):
+    assert named(db, "5:30 pm") == (
+        "Yes, Blood Test at 5:30 PM on Monday 6 January is free with Dr. Priya Nair."
+    )
+    # 5:32 is off the 5-minute grid, so it can never be booked: say so and offer real times
+    off = named(db, "5:32 pm")
+    assert off.startswith("Blood Test at 5:32 PM on Monday 6 January is not free. Nearest free")
+    assert off.count(" at ") == 4 and "Dr. Priya Nair at 5:30 PM" in off
+
+
+def test_a_named_time_nobody_works_is_not_free_with_the_closest_alternatives(db):
+    text = run(db, lambda c, k: availability_text(c, k, "blood test", MONDAY, at_time="3 am"))
+    assert "is not free" in text and "Dr. Anita Sharma at 8:00 AM" in text
+    with pytest.raises(ValueError, match="could not understand that time"):
+        run(db, lambda c, k: availability_text(c, k, "blood test", MONDAY, at_time="banana"))
+
+
+def test_the_clinic_knows_which_doctors_offer_which_service(db):
+    clinic = run(db, clinic_only)
+    assert clinic.offers["Ultrasound"] == ("Dr. Rohan Mehta",)
+    assert set(clinic.offers["General Consultation"]) == {
+        "Dr. Anita Sharma", "Dr. Rohan Mehta", "Dr. Priya Nair"
+    }

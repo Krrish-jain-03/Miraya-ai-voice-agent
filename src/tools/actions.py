@@ -4,10 +4,9 @@ The model never passes arguments to the write step. What is read back to the cal
 construction, what gets written. Nothing here claims success unless the database returned an id.
 """
 
-import re
 import time as clock
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -22,7 +21,7 @@ from tools.booking import (
     reschedule,
 )
 from tools.keys import normalize_phone
-from tools.lookup import Clinic, availability_text, resolve, say_date, say_time
+from tools.lookup import Clinic, availability_text, parse_time, resolve, say_date, say_time
 
 PENDING_TTL_S = 90  # a read-back older than this is stale: the caller may have moved on
 MAX_ATTEMPTS = 3  # identical retries after an "unknown outcome" error
@@ -82,22 +81,6 @@ class Outcome:
     done: bool  # True: the action is finished (or impossible) and the pending slot is cleared
 
 
-TIME_HELP = "I could not understand that time. Ask the caller for it again, e.g. 10 AM or 2:30 PM."
-
-
-def parse_time(text: str) -> time:
-    """Accepts 10:00, 14:30, 10, 10 am, 2:30 pm. The read-back repeats it as AM/PM."""
-    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\.?", text.strip().lower())
-    if not m:
-        raise ValueError(TIME_HELP)
-    hour, minute, half = int(m[1]), int(m[2] or 0), m[3]
-    if half:
-        hour = hour % 12 + (12 if half == "p" else 0)
-    if hour > 23 or minute > 59:
-        raise ValueError(TIME_HELP)
-    return time(hour, minute)
-
-
 def spoken_phone(phone: str) -> str:
     """Digits one by one, so speech-to-text mistakes in ANY digit are audible to the caller."""
     return " ".join(phone[3:] if phone.startswith("+91") else phone[1:])
@@ -124,7 +107,14 @@ async def prepare_booking(
     db, clinic: Clinic, service, doctor, day: date, at_time, patient_name, phone, now=None
 ) -> PendingAction:
     svc = resolve(clinic.services, service, "service")
-    doc = resolve(clinic.doctors, doctor, "doctor")
+    if doctor:
+        doc = resolve(clinic.doctors, doctor, "doctor")
+    else:  # the caller did not name one: pick it only if the choice is unambiguous
+        options = clinic.offers.get(svc, ())
+        if len(options) != 1:
+            names = ", ".join(options) or "nobody"
+            raise ValueError(f"Which doctor? {svc} is offered by: {names}.")
+        doc = options[0]
     phone, name = good_phone(phone), patient_name.strip()
     if not name:
         raise ValueError("The patient's name is needed. Ask for it.")

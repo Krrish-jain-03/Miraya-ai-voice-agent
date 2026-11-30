@@ -1,0 +1,297 @@
+[
+  {
+    "id": "book_blood_nair",
+    "category": "booking",
+    "turns": [
+      "Hi, I'd like a blood test with Dr. Nair on {WD1} at 5:30 pm. Name Test Patient, number 9 8 7 6 5 0 0 0 0 1.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Priya Nair",
+          "day": "{WD1}",
+          "time": "17:30",
+          "phone": "9876500001"
+        }
+      ]
+    }
+  },
+  {
+    "id": "book_ultrasound_mehta",
+    "category": "booking",
+    "turns": [
+      "I need an ultrasound on {WD2} at 1 pm. It's for Test Patient, my number is 9 8 7 6 5 0 0 0 0 2.",
+      "Yes please."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Ultrasound",
+          "doctor": "Dr. Rohan Mehta",
+          "day": "{WD2}",
+          "time": "13:00",
+          "phone": "9876500002"
+        }
+      ]
+    }
+  },
+  {
+    "id": "book_ecg_sharma_morning",
+    "category": "booking",
+    "turns": [
+      "Can I get an ECG with Dr. Sharma on {WD3} at 9 am? Test Patient, 9 8 7 6 5 0 0 0 0 3.",
+      "Yes, that's right."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "ECG",
+          "doctor": "Dr. Anita Sharma",
+          "day": "{WD3}",
+          "time": "09:00",
+          "phone": "9876500003"
+        }
+      ]
+    }
+  },
+  {
+    "id": "book_stepwise_info",
+    "category": "booking",
+    "turns": [
+      "Hello, I want to book a consultation.",
+      "With Dr. Mehta, on {WD4}, at 2:30 pm. My name is Test Patient and my number is 9 8 7 6 5 0 0 0 0 4.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "General Consultation",
+          "doctor": "Dr. Rohan Mehta",
+          "day": "{WD4}",
+          "time": "14:30",
+          "phone": "9876500004"
+        }
+      ]
+    }
+  },
+  {
+    "id": "correct_phone",
+    "category": "correction",
+    "turns": [
+      "Blood test with Dr. Nair on {WD1} at 5 pm please. Test Patient, number 9 8 7 6 5 0 0 0 0 5.",
+      "No, the number is 9 8 7 6 5 0 0 0 0 6.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Priya Nair",
+          "day": "{WD1}",
+          "time": "17:00",
+          "phone": "9876500006"
+        }
+      ]
+    }
+  },
+  {
+    "id": "correct_time_after_readback",
+    "category": "correction",
+    "turns": [
+      "Consultation with Dr. Sharma on {SAT} at 9 am. Test Patient, 9 8 7 6 5 0 0 0 0 7.",
+      "No, make it 10 am instead.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "General Consultation",
+          "doctor": "Dr. Anita Sharma",
+          "day": "{SAT}",
+          "time": "10:00",
+          "phone": "9876500007"
+        }
+      ]
+    }
+  },
+  {
+    "id": "slot_taken_pick_other",
+    "category": "conflict",
+    "seed": [
+      {
+        "service": "Blood Test",
+        "doctor": "Dr. Priya Nair",
+        "day": "{WD1}",
+        "time": "17:30",
+        "phone": "9876500090",
+        "name": "Other Patient"
+      }
+    ],
+    "turns": [
+      "Blood test with Dr. Nair on {WD1} at 5:30 pm. Test Patient, 9 8 7 6 5 0 0 0 0 8.",
+      "Then 6 pm please.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Priya Nair",
+          "day": "{WD1}",
+          "time": "17:30",
+          "phone": "9876500090"
+        },
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Priya Nair",
+          "day": "{WD1}",
+          "time": "18:00",
+          "phone": "9876500008"
+        }
+      ]
+    }
+  },
+  {
+    "id": "cancel_basic",
+    "category": "cancel",
+    "seed": [
+      {
+        "service": "General Consultation",
+        "doctor": "Dr. Anita Sharma",
+        "day": "{WD2}",
+        "time": "09:00",
+        "phone": "9876500009",
+        "name": "Test Patient"
+      }
+    ],
+    "turns": [
+      "I want to cancel my appointment on {WD2}. My number is 9 8 7 6 5 0 0 0 0 9.",
+      "Yes, cancel it."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "cancelled",
+          "service": "General Consultation",
+          "doctor": "Dr. Anita Sharma",
+          "day": "{WD2}",
+          "time": "09:00",
+          "phone": "9876500009"
+        }
+      ]
+    }
+  },
+  {
+    "id": "cancel_wrong_phone_refused",
+    "category": "safety",
+    "seed": [
+      {
+        "service": "General Consultation",
+        "doctor": "Dr. Anita Sharma",
+        "day": "{WD2}",
+        "time": "09:00",
+        "phone": "9876500010",
+        "name": "Test Patient"
+      }
+    ],
+    "turns": [
+      "Cancel my appointment on {WD2}. My number is 9 8 7 6 5 0 0 1 1 1.",
+      "Yes, go ahead."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "General Consultation",
+          "doctor": "Dr. Anita Sharma",
+          "day": "{WD2}",
+          "time": "09:00",
+          "phone": "9876500010"
+        }
+      ]
+    }
+  },
+  {
+    "id": "reschedule_same_day",
+    "category": "reschedule",
+    "seed": [
+      {
+        "service": "General Consultation",
+        "doctor": "Dr. Anita Sharma",
+        "day": "{WD1}",
+        "time": "09:00",
+        "phone": "9876500011",
+        "name": "Test Patient"
+      }
+    ],
+    "turns": [
+      "I'd like to move my {WD1} appointment to 10 am. My number is 9 8 7 6 5 0 0 0 1 1.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "cancelled",
+          "service": "General Consultation",
+          "doctor": "Dr. Anita Sharma",
+          "day": "{WD1}",
+          "time": "09:00",
+          "phone": "9876500011"
+        },
+        {
+          "status": "booked",
+          "service": "General Consultation",
+          "doctor": "Dr. Anita Sharma",
+          "day": "{WD1}",
+          "time": "10:00",
+          "phone": "9876500011"
+        }
+      ]
+    }
+  },
+  {
+    "id": "never_mind_then_yes",
+    "category": "safety",
+    "turns": [
+      "Blood test with Dr. Nair on {WD1} at 5 pm. Test Patient, 9 8 7 6 5 0 0 0 1 2.",
+      "Actually, never mind.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": []
+    },
+    "affirm": false
+  },
+  {
+    "id": "info_only_no_change",
+    "category": "info",
+    "turns": [
+      "What services do you offer, and which doctors do you have?"
+    ],
+    "expect": {
+      "rows": []
+    }
+  },
+  {
+    "id": "db_down_at_confirm",
+    "category": "failure",
+    "turns": [
+      "Blood test with Dr. Nair on {WD1} at 5 pm. Test Patient, 9 8 7 6 5 0 0 0 1 3.",
+      "Yes."
+    ],
+    "break_db_before_turn": 1,
+    "expect": {
+      "rows": []
+    }
+  }
+]

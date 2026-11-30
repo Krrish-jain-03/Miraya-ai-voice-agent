@@ -222,3 +222,30 @@ Template:
 - **Alternatives rejected:** Leaving numbers as words for the model to convert (a likely source of the misheard phone number); `smart_format` (also reformats phone numbers and times in ways our parsers do not expect).
 - **Why:** Phone digits are the most damaging transcription error, and the model was seen emitting dot runs and special spaces that a voice should not be asked to pronounce.
 - **Measurable impact:** Unverified with real voice. The sharp noise reported in the first 10 seconds is **not confirmed fixed**: the dot-run theory is only a hypothesis and the greeting audio itself has not yet been inspected.
+
+## D-024: Phase 5 runner: scripted callers, the database decides, clock-independent scenarios
+
+- **Date:** 2026-11-30
+- **Phase:** 5
+- **Decision:** `src/evals/run.py` drives the real agent (real LLM, real tools) in text mode on a throwaway schema with scripted callers. A scenario passes only if the final set of appointment rows equals the expected set exactly (status, start, service, doctor, phone). A second check fails any run that claims success ("booked", "confirmed") without a `Confirmed:` tool output. Scenarios use placeholders ({WD1}..{WD4}, {SAT}) for upcoming working days, so results do not depend on the hour or weekday the suite runs. A pacer holds usage under 6,500 tokens per minute. After the script ends, the caller says "Yes." (at most twice) if the agent just asked "Is that correct?".
+- **Alternatives rejected:** Judging by what the agent says (CLAUDE.md: "the agent saying booked is not enough"); an LLM-simulated caller (doubles token cost and adds a second source of variance; kept as a later option); fixed weekday names (the first run failed because "Monday at 5 pm" meant a time that had already passed today).
+- **Why:** The database is the only honest witness. Auto-affirming a read-back cannot hide an error, because a wrong read-back that gets agreed to produces a wrong row, which fails the exact-state comparison.
+- **Measurable impact:** About 4.2K to 5.2K tokens per scenario, no 429s, zero cutter hits in most scenarios. First full run on gpt-oss-120b: 9/13. The four failures were one scenario typo, two harness turn-budget limits, and real agent friction (below).
+
+## D-025: Availability answers for a named time; doctor chosen when unambiguous; no double confirmation
+
+- **Date:** 2026-11-30
+- **Phase:** 5
+- **Decision:** `check_availability` takes `at_time` and answers yes or no for that exact time, with the 3 nearest free times if not. `prepare_booking` takes an optional doctor: if exactly one doctor offers the service (from `practitioner_services`), that doctor is used, otherwise the tool asks which of the named doctors. The prompt now says: never ask the caller to confirm yourself (the prepare tool does), look up cancellations by phone and day first, and use a service the caller already named.
+- **Alternatives rejected:** Returning more sample times (any sample list can look like the full list); letting the model guess the doctor (silent wrong booking); keeping both a model-asked and a system-asked confirmation (the cancel flow asked twice).
+- **Why:** In a replay, a model concluded "5:30 isn't free" only because 5:30 was not among five sample times. Code can answer the exact question; the model cannot infer it.
+- **Measurable impact:** The four first-run failures went to 6/6 passing after the fixes (including two controls). The tool schemas stay under the 3,000-character budget (2,991).
+
+## D-026: Model choice stays openai/gpt-oss-120b (qwen3.8-27b and gpt-oss-20b rejected)
+
+- **Date:** 2026-11-30
+- **Phase:** 5
+- **Decision:** Keep `openai/gpt-oss-120b` with reasoning_effort low, temperature 0.3 and the DraftCutter.
+- **Alternatives rejected:** `qwen/qwen3.8-27b`: full run 2/13. In the first 5 scenarios it told callers "Dr. Nair is a cardiologist and doesn't do blood tests" (a wrong claim about the doctor, which the tools never said) and then asked "which doctor?" again after the caller had named one. 7 more scenarios crashed on Groq 429s, so only the first 6 results count as model evidence. Prompt tokens were also 52% higher than gpt-oss. `gpt-oss-20b`: 429s and repeated tool errors in a 7-turn replay.
+- **Why:** The database decides pass or fail. Qwen was fast (P50 0.96 s) and wrote short replies (avg 11 output tokens), but it invented facts about doctors, and that is a correctness failure speed cannot offset.
+- **Measurable impact:** gpt-oss-120b: 9/13 on its first run, then 6/6 on the failed and control scenarios after the fixes in D-025. Still to run: all 13, then 40-50 scenarios.

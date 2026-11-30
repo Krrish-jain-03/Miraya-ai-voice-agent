@@ -44,10 +44,13 @@ BASE_INSTRUCTIONS = (
     "Never call a tool until you have every value it needs: ask for the missing ones first. Pass "
     "days and times exactly as the caller said them (monday, the 15th, 5:30 pm) and never ask for "
     "a date or time format. Never change or round a time the caller gave. Never guess "
-    "availability: use check_availability. "
-    "BOOKING: collect the service, doctor, day, time, the patient's name and phone number, then "
-    "call prepare_booking. To cancel or move: ask for the phone number and the day, call "
-    "find_my_appointments, then prepare_cancel or prepare_reschedule. "
+    "availability: use check_availability, and pass at_time when the caller named a time (its "
+    "listed times are only samples, never the full list). "
+    "BOOKING: collect the service, day, time, the patient's name and phone number (a doctor only "
+    "if the caller names one), then call prepare_booking. If the caller already named a service, "
+    "use it. To cancel or move: ask only for the phone number and the day, call "
+    "find_my_appointments, then prepare_cancel or prepare_reschedule. Never ask the caller to "
+    "confirm a booking, cancellation or move yourself: the prepare tool does that. "
     "A prepare tool speaks the read-back itself, so say nothing after it and wait for the caller. "
     "If the caller corrects anything, call the prepare tool again with the corrected details; "
     "never restate details yourself. Only after a clear yes to the read-back call "
@@ -104,11 +107,12 @@ class DraftCutter:
         return "".join(kept)
 
 
-def make_llm() -> groq.LLM:
+def make_llm(model: str = "openai/gpt-oss-120b") -> groq.LLM:
     """One tool call per step, low randomness and a hard length cap, so replies cannot run on."""
+    effort = "none" if model.startswith("qwen") else "low"  # qwen has no hidden reasoning to cap
     return groq.LLM(
-        model="openai/gpt-oss-120b", temperature=0.3, parallel_tool_calls=False,
-        max_completion_tokens=300,
+        model=model, temperature=0.3, parallel_tool_calls=False, max_completion_tokens=300,
+        reasoning_effort=effort,
     )  # fmt: skip
 
 
@@ -207,12 +211,20 @@ class Receptionist(Agent):
 
     @function_tool
     async def check_availability(
-        self, ctx: RunContext[CallState], service: str, day: str, doctor: str | None = None
+        self,
+        ctx: RunContext[CallState],
+        service: str,
+        day: str,
+        doctor: str | None = None,
+        at_time: str | None = None,
     ) -> str:
-        """Free appointment times. service and day: as the caller said them (e.g. monday, the 15th).
-        doctor: only if the caller asked for one."""
+        """Free times. service, day: as the caller said them. doctor: only if asked. at_time: a
+        time the caller named, to check it exactly (else you only get samples)."""
         return await guarded(
-            ctx, lambda p, c: availability_text(p, c, service, parse_day(day, today_in(c)), doctor)
+            ctx,
+            lambda p, c: availability_text(
+                p, c, service, parse_day(day, today_in(c)), doctor, at_time=at_time
+            ),
         )
 
     @function_tool
@@ -228,14 +240,14 @@ class Receptionist(Agent):
         self,
         ctx: RunContext[CallState],
         service: str,
-        doctor: str,
         day: str,
         at_time: str,
         patient_name: str,
         phone: str,
+        doctor: str | None = None,
     ) -> None:
-        """Step 1 of booking; saves nothing and speaks the read-back. Call only with all six
-        values. day and at_time: exactly as the caller said them."""
+        """Step 1 of booking; saves nothing, speaks the read-back. Call only with service, day,
+        time, name and phone as the caller said them. doctor: only if the caller named one."""
         await stage(
             ctx,
             lambda p, c: actions.prepare_booking(
@@ -247,8 +259,7 @@ class Receptionist(Agent):
     async def prepare_cancel(
         self, ctx: RunContext[CallState], appointment_id: int, phone: str
     ) -> None:
-        """Step 1 of cancelling; saves nothing and speaks the read-back.
-        appointment_id: from find_my_appointments."""
+        """Step 1 of cancelling; saves nothing, speaks the read-back. appointment_id: from lookup"""
         await stage(ctx, lambda p, c: actions.prepare_cancel(p, c, appointment_id, phone))
 
     @function_tool

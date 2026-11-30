@@ -2,8 +2,8 @@
 
 import calendar
 import re
-from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -20,6 +20,7 @@ class Clinic:
     timezone: str
     services: dict[str, tuple[int, int]]  # display name -> (id, minutes)
     doctors: dict[str, tuple[int, str]]  # display name -> (id, specialty)
+    offers: dict[str, tuple[str, ...]] = field(default_factory=dict)  # service -> doctor names
 
 
 async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
@@ -37,10 +38,19 @@ async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
         "SELECT id, name, specialty FROM practitioners WHERE clinic_id = $1 ORDER BY id",
         c["id"], timeout=DB_TIMEOUT_S,
     )  # fmt: skip
+    links = await db.fetch(
+        "SELECT s.name AS service, p.name AS doctor FROM practitioner_services ps"
+        " JOIN services s ON s.id = ps.service_id JOIN practitioners p ON p.id = ps.practitioner_id"
+        " WHERE s.clinic_id = $1 ORDER BY p.id", c["id"], timeout=DB_TIMEOUT_S,
+    )  # fmt: skip
+    offers: dict[str, list[str]] = {}
+    for r in links:
+        offers.setdefault(r["service"], []).append(r["doctor"])
     return Clinic(
         c["id"], c["name"], c["timezone"],
         {r["name"]: (r["id"], r["duration_minutes"]) for r in svcs},
         {r["name"]: (r["id"], r["specialty"]) for r in docs},
+        {k: tuple(v) for k, v in offers.items()},
     )  # fmt: skip
 
 
@@ -99,6 +109,22 @@ def parse_day(text: str, today: date) -> date:
     raise ValueError(DAY_HELP)
 
 
+TIME_HELP = "I could not understand that time. Ask the caller for it again, e.g. 10 AM or 2:30 PM."
+
+
+def parse_time(text: str) -> time:
+    """Accepts 10:00, 14:30, 10, 10 am, 2:30 pm. The read-back repeats it as AM/PM."""
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\.?", text.strip().lower())
+    if not m:
+        raise ValueError(TIME_HELP)
+    hour, minute, half = int(m[1]), int(m[2] or 0), m[3]
+    if half:
+        hour = hour % 12 + (12 if half == "p" else 0)
+    if hour > 23 or minute > 59:
+        raise ValueError(TIME_HELP)
+    return time(hour, minute)
+
+
 def say_date(d: date) -> str:
     return f"{d:%A} {d.day} {d:%B}"
 
@@ -107,7 +133,9 @@ def say_time(t: datetime) -> str:
     return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
 
 
-async def availability_text(db, clinic, service, day, doctor=None, now=None) -> str:
+async def availability_text(
+    db, clinic, service, day, doctor=None, now=None, at_time=None
+) -> str:
     """A few evenly spaced free times, in clinic time. Raises ValueError for unusable input."""
     svc = resolve(clinic.services, service, "service")
     pid = clinic.doctors[resolve(clinic.doctors, doctor, "doctor")][0] if doctor else None
@@ -118,6 +146,17 @@ async def availability_text(db, clinic, service, day, doctor=None, now=None) -> 
     slots = await find_free_slots(db, clinic.services[svc][0], day, pid, earliest=now)
     if not slots:
         return f"No free {svc} times on {say_date(day)}."
+    if at_time:  # answer for THIS time: samples alone make a free time look taken
+        want = datetime.combine(day, parse_time(at_time), tzinfo=tz)
+        who = sorted({s.practitioner_name for s in slots if s.start == want})
+        when = f"{say_time(want)} on {say_date(day)}"
+        if who:
+            return f"Yes, {svc} at {when} is free with {', '.join(who)}."
+        near = sorted(sorted(slots, key=lambda s: abs(s.start - want))[:3], key=lambda s: s.start)
+        times = "; ".join(
+            f"{s.practitioner_name} at {say_time(s.start.astimezone(tz))}" for s in near
+        )
+        return f"{svc} at {when} is not free. Nearest free times: {times}."
     picks = slots[:: max(1, len(slots) // MAX_OFFERED)][:MAX_OFFERED]  # spread across the day
     times = "; ".join(f"{s.practitioner_name} at {say_time(s.start.astimezone(tz))}" for s in picks)
     return f"Free {svc} times on {say_date(day)}, for example: {times}."
