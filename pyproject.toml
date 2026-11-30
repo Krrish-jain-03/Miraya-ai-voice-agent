@@ -1,0 +1,28 @@
+[project]
+name = "voice-booking-agent"
+version = "0.1.0"
+description = "Real-time voice agent for clinic appointment booking, rescheduling and cancellation."
+requires-python = ">=3.12"
+dependencies = [
+    "asyncpg>=0.32.0",
+    "livekit-agents[deepgram,groq,silero]>=1.9,<2",
+    "python-dotenv>=1.2.4",
+    "tzdata>=2026.6",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

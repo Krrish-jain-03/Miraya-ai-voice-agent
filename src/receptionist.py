@@ -1,0 +1,303 @@
+"""The voice agent's brain: per-call state, the clinic prompt, and the tools (Turns 5a and 5b)."""
+
+import asyncio
+import logging
+import os
+import re
+from collections.abc import AsyncIterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
+
+import asyncpg
+from livekit.agents import (
+    Agent,
+    ModelSettings,
+    RunContext,
+    StopResponse,
+    ToolError,
+    function_tool,
+    llm,
+)
+from livekit.plugins import groq
+
+from db.migrate import clean_url
+from tools import actions
+from tools.booking import DB_ERRORS
+from tools.lookup import (
+    Clinic,
+    appointments_text,
+    availability_text,
+    load_clinic,
+    parse_day,
+    say_date,
+)
+
+logger = logging.getLogger("receptionist")
+
+FILLER_DELAY_S = 0.4  # speak a filler only if a database step is still running after this long
+BASE_INSTRUCTIONS = (
+    "You are a friendly receptionist for a medical clinic, on a phone call. Say one or two short "
+    "sentences per turn in plain spoken English: no lists, markdown or emojis. Ask only for what "
+    "is still missing. "
+    "TOOLS: when you call a tool, write no words in that reply; speak only after the result. "
+    "Never call a tool until you have every value it needs: ask for the missing ones first. Pass "
+    "days and times exactly as the caller said them (monday, the 15th, 5:30 pm) and never ask for "
+    "a date or time format. Never change or round a time the caller gave. Never guess "
+    "availability: use check_availability. "
+    "BOOKING: collect the service, doctor, day, time, the patient's name and phone number, then "
+    "call prepare_booking. To cancel or move: ask for the phone number and the day, call "
+    "find_my_appointments, then prepare_cancel or prepare_reschedule. "
+    "A prepare tool speaks the read-back itself, so say nothing after it and wait for the caller. "
+    "If the caller corrects anything, call the prepare tool again with the corrected details; "
+    "never restate details yourself. Only after a clear yes to the read-back call "
+    "confirm_pending. If they say no or never mind, call discard_pending. "
+    "Say booked, cancelled or moved only after confirm_pending reports Confirmed; if it reports "
+    "a problem, tell the caller exactly that. Never read an id aloud; you may say the reference "
+    "number after a confirmed change."
+)
+DOWN_NOTICE = (
+    "The scheduling system is unavailable right now. Apologise, say you cannot check, book or "
+    "change appointments at the moment, and ask the caller to try again shortly. Never pretend."
+)
+SPOKEN_JUNK = re.compile(r"\.{2,}|\u2026")  # runs of dots: the model sometimes pads with them
+ODD_SPACES = re.compile("[\u00a0\u2009\u202f]")  # non-breaking spaces the model puts in times
+
+
+def speakable(chunk: str) -> str:
+    """Strip what a TTS voice should never be asked to pronounce."""
+    return SPOKEN_JUNK.sub(".", ODD_SPACES.sub(" ", chunk))
+
+
+class DraftCutter:
+    """Cuts a reply the moment the model starts a SECOND draft of it.
+
+    gpt-oss-120b on Groq sometimes glues extra drafts onto its answer ("What time?May I have
+    your name?...Waiting for user"), and the caller hears the question two or three times. A
+    real sentence break is followed by a space; a draft break is not. Streamed text is fed in
+    piece by piece, so the state survives chunk boundaries. Abbreviations ("p.m.") are kept.
+    """
+
+    def __init__(self) -> None:
+        self.cut = False
+        self._prev = ""
+        self._word = 0  # letters in the current word
+        self._before_dot = 0  # letters in the word before the last ".": tells "p.m." from "Booked."
+
+    def feed(self, text: str) -> str:
+        kept: list[str] = []
+        for ch in text:
+            if self.cut:
+                break
+            full_stop = self._prev == "." and self._before_dot >= 2  # not "p.m." or "Dr."
+            ends_sentence = self._prev in ("?", "!") or full_stop
+            if (ends_sentence and (ch.isalpha() or ch == "(")) or ch == "\u2026" or (
+                self._prev == "." and ch == "."
+            ):
+                self.cut = True
+                break
+            if ch == ".":
+                self._before_dot = self._word
+            self._word = self._word + 1 if ch.isalpha() else 0
+            self._prev = ch
+            kept.append(ch)
+        return "".join(kept)
+
+
+def make_llm() -> groq.LLM:
+    """One tool call per step, low randomness and a hard length cap, so replies cannot run on."""
+    return groq.LLM(
+        model="openai/gpt-oss-120b", temperature=0.3, parallel_tool_calls=False,
+        max_completion_tokens=300,
+    )  # fmt: skip
+
+
+@dataclass
+class CallState:
+    """Per-call shared state, reached from tools as ctx.userdata."""
+
+    ready: asyncio.Task  # resolves to (pool, clinic); started at call start, awaited by tools
+    pending: actions.PendingAction | None = None  # the one action awaiting the caller's yes
+
+
+async def open_call() -> tuple[asyncpg.Pool, Clinic]:
+    """One pool per call, on this call's own event loop (asyncpg pools are loop-bound)."""
+    pool = await asyncpg.create_pool(
+        clean_url(os.environ["DATABASE_URL"]),
+        min_size=1, max_size=4, statement_cache_size=0,  # PgBouncer transaction mode
+    )  # fmt: skip
+    return pool, await load_clinic(pool)
+
+
+def prompt_block(clinic: Clinic, today: date) -> str:
+    """Clinic facts and today's date. Resolving 'monday' or 'the 15th' is done by code, not here."""
+    services = "; ".join(f"{n} ({m} min)" for n, (_, m) in clinic.services.items())
+    doctors = "; ".join(f"{n}, {s}" for n, (_, s) in clinic.doctors.items())
+    return (f"Clinic: {clinic.name}. Services: {services}. Doctors: {doctors}. "
+            f"Today is {say_date(today)} {today.year}.")  # fmt: skip
+
+
+async def instructions_for(state: CallState) -> tuple[str, asyncpg.Pool | None]:
+    """Prompt for this call. If the database is down, a prompt that says so instead of crashing."""
+    try:
+        pool, clinic = await state.ready
+    except Exception:  # any startup failure: stay on the line and be honest
+        logger.exception("could not open the clinic database")
+        return f"{BASE_INSTRUCTIONS} {DOWN_NOTICE}", None
+    return f"{BASE_INSTRUCTIONS} {prompt_block(clinic, today_in(clinic))}", pool
+
+
+def today_in(clinic: Clinic) -> date:
+    return datetime.now(UTC).astimezone(ZoneInfo(clinic.timezone)).date()
+
+
+async def guarded(ctx: RunContext[CallState], fn, filler: str = "One moment while I check."):
+    """Run fn(pool, clinic) with a spoken filler if it is slow; failures become ToolErrors."""
+    try:
+        pool, clinic = await ctx.userdata.ready
+        async with ctx.with_filler(filler, delay=FILLER_DELAY_S):
+            return await fn(pool, clinic)
+    except ValueError as e:  # bad name, date or slot: the message is written by us
+        raise ToolError(str(e)) from None
+    except (TimeoutError, *DB_ERRORS):
+        raise ToolError(
+            "The schedule did not respond. Tell the caller it could not be done just now "
+            "and offer to try again."
+        ) from None
+
+
+async def stage(ctx: RunContext[CallState], make) -> None:
+    """Validate a request, store it as THE pending action, and speak the read-back from code.
+
+    The spoken words come from the stored action, so what the caller hears is what would be
+    written. The model adds nothing afterwards (StopResponse): no paraphrase, no repeat.
+    """
+    ctx.userdata.pending = None  # a new request replaces the old one, even if this one fails
+
+    async def run(pool, clinic):
+        pending = await make(pool, clinic)
+        ctx.userdata.pending = pending
+        words = f"To confirm: {pending.readback}. Is that correct?"
+        pending.speech = ctx.session.say(words, allow_interruptions=False)
+
+    await guarded(ctx, run)
+    raise StopResponse()
+
+
+class Receptionist(Agent):
+    def __init__(self, instructions: str) -> None:
+        super().__init__(instructions=instructions)
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        cutter = DraftCutter()
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            if isinstance(chunk, llm.ChatChunk) and chunk.delta and chunk.delta.content:
+                was_cut = cutter.cut
+                chunk.delta.content = cutter.feed(chunk.delta.content) or None
+                if cutter.cut and not was_cut:
+                    logger.info("run-on reply cut: the model started a second draft")
+            yield chunk  # tool calls and everything else pass through untouched
+
+    async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings):
+        async def cleaned():
+            async for chunk in text:
+                yield speakable(chunk)
+
+        return Agent.default.tts_node(self, cleaned(), model_settings)
+
+    @function_tool
+    async def check_availability(
+        self, ctx: RunContext[CallState], service: str, day: str, doctor: str | None = None
+    ) -> str:
+        """Free appointment times. service and day: as the caller said them (e.g. monday, the 15th).
+        doctor: only if the caller asked for one."""
+        return await guarded(
+            ctx, lambda p, c: availability_text(p, c, service, parse_day(day, today_in(c)), doctor)
+        )
+
+    @function_tool
+    async def find_my_appointments(self, ctx: RunContext[CallState], phone: str, day: str) -> str:
+        """The caller's booked appointments on one day. phone: digits the caller said.
+        day: as the caller said it."""
+        return await guarded(
+            ctx, lambda p, c: appointments_text(p, c, phone, parse_day(day, today_in(c)))
+        )
+
+    @function_tool
+    async def prepare_booking(
+        self,
+        ctx: RunContext[CallState],
+        service: str,
+        doctor: str,
+        day: str,
+        at_time: str,
+        patient_name: str,
+        phone: str,
+    ) -> None:
+        """Step 1 of booking; saves nothing and speaks the read-back. Call only with all six
+        values. day and at_time: exactly as the caller said them."""
+        await stage(
+            ctx,
+            lambda p, c: actions.prepare_booking(
+                p, c, service, doctor, parse_day(day, today_in(c)), at_time, patient_name, phone
+            ),
+        )
+
+    @function_tool
+    async def prepare_cancel(
+        self, ctx: RunContext[CallState], appointment_id: int, phone: str
+    ) -> None:
+        """Step 1 of cancelling; saves nothing and speaks the read-back.
+        appointment_id: from find_my_appointments."""
+        await stage(ctx, lambda p, c: actions.prepare_cancel(p, c, appointment_id, phone))
+
+    @function_tool
+    async def prepare_reschedule(
+        self,
+        ctx: RunContext[CallState],
+        appointment_id: int,
+        phone: str,
+        day: str,
+        at_time: str,
+        doctor: str | None = None,
+    ) -> None:
+        """Step 1 of moving an appointment to day and at_time, as the caller said them; saves
+        nothing and speaks the read-back. doctor: only if the caller wants a different one."""
+        await stage(
+            ctx,
+            lambda p, c: actions.prepare_reschedule(
+                p, c, appointment_id, phone, parse_day(day, today_in(c)), at_time, doctor
+            ),
+        )
+
+    @function_tool
+    async def confirm_pending(self, ctx: RunContext[CallState]) -> str:
+        """Carry out the saved action. Only after the caller clearly said yes to the read-back."""
+        try:
+            ctx.disallow_interruptions()  # a write must not be cut off half-way
+        except RuntimeError:  # already interrupted: do not write
+            raise ToolError("The caller interrupted. Ask them to confirm again.") from None
+        state = ctx.userdata
+        pending = state.pending
+        if pending is None or pending.expired():
+            state.pending = None
+            raise ToolError("Nothing is waiting for confirmation. Ask what the caller wants.")
+        if not pending.delivered():  # the caller never fully heard what would be written
+            raise ToolError(
+                "The read-back did not finish playing. Call the prepare tool again so it is "
+                "read back in full before asking for a yes."
+            )
+
+        async def run(pool, clinic):
+            out = await actions.execute(pool, clinic, pending)
+            if out.done:
+                state.pending = None  # finished or impossible; an unknown outcome stays pending
+            return out.text
+
+        return await guarded(ctx, run, filler="One moment while I do that.")
+
+    @function_tool
+    async def discard_pending(self, ctx: RunContext[CallState]) -> str:
+        """Forget the saved action, when the caller says no or never mind."""
+        ctx.userdata.pending = None
+        return "Discarded. Nothing was saved or changed."

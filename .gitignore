@@ -1,0 +1,23 @@
+# Secrets: never commit real keys
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Runtime output
+logs/*
+!logs/.gitkeep
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+
+# Local call recordings and session reports contain voice and transcripts: never commit
+console-recordings/

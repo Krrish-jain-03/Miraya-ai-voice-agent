@@ -1,0 +1,34 @@
+{
+  "clinics": [
+    {
+      "name": "Sunrise Diagnostic Centre",
+      "timezone": "Asia/Kolkata",
+      "services": [
+        {"name": "General Consultation", "duration_minutes": 20},
+        {"name": "Blood Test", "duration_minutes": 15},
+        {"name": "Ultrasound", "duration_minutes": 30},
+        {"name": "ECG", "duration_minutes": 20}
+      ],
+      "practitioners": [
+        {
+          "name": "Dr. Anita Sharma",
+          "specialty": "General Physician",
+          "services": ["General Consultation", "Blood Test", "ECG"],
+          "hours": [{"weekdays": [0, 1, 2, 3, 4, 5], "start": "08:00", "end": "11:00"}]
+        },
+        {
+          "name": "Dr. Rohan Mehta",
+          "specialty": "Radiologist",
+          "services": ["General Consultation", "Ultrasound"],
+          "hours": [{"weekdays": [0, 1, 2, 3, 4, 5], "start": "12:00", "end": "15:00"}]
+        },
+        {
+          "name": "Dr. Priya Nair",
+          "specialty": "Cardiologist",
+          "services": ["General Consultation", "Blood Test", "ECG"],
+          "hours": [{"weekdays": [0, 1, 2, 3, 4], "start": "16:00", "end": "19:00"}]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+"""Phase 1 voice pipeline: Deepgram STT -> Groq LLM -> Deepgram TTS over LiveKit WebRTC."""
+
+import asyncio
+
+from dotenv import load_dotenv
+from livekit.agents import (
+    AgentServer,
+    AgentSession,
+    JobContext,
+    TurnHandlingOptions,
+    cli,
+    inference,
+)
+from livekit.plugins import deepgram, silero
+
+from metrics_logger import attach_metrics_logger
+from receptionist import CallState, Receptionist, instructions_for, make_llm, open_call
+
+load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
+
+server = AgentServer()
+
+
+@server.rtc_session()
+async def entrypoint(ctx: JobContext) -> None:
+    state = CallState(ready=asyncio.create_task(open_call()))  # DB connects while models load
+    session = AgentSession[CallState](
+        userdata=state,
+        stt=deepgram.STT(model="nova-3", language="en", numerals=True),  # digits, not words
+        llm=make_llm(),
+        tts=deepgram.TTS(model="aura-2-asteria-en"),
+        vad=silero.VAD.load(),
+        turn_handling=TurnHandlingOptions(
+            turn_detection=inference.TurnDetector(version="v1-mini"),  # local CPU, free
+            interruption={"enabled": True, "mode": "vad"},  # barge-in via VAD, no cloud quota
+        ),
+    )
+    attach_metrics_logger(session)
+    instructions, pool = await instructions_for(state)  # normally ready long before this line
+    if pool is not None:
+        ctx.add_shutdown_callback(pool.close)
+    await session.start(room=ctx.room, agent=Receptionist(instructions))
+    greeting = "Greet the caller and ask how you can help."
+    if pool is None:  # database down: say so before the caller spends effort on details
+        greeting = "Greet the caller, then say at once that scheduling is unavailable right now."
+    await session.generate_reply(instructions=greeting)
+
+
+if __name__ == "__main__":
+    cli.run_app(server)

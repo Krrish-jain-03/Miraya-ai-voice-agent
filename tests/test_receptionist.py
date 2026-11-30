@@ -1,0 +1,442 @@
+"""Receptionist wiring (Turns 5a-5b): prompt, tool registration, error mapping, tool flow.
+
+No LLM is involved: tools are called directly with a stub RunContext. Database tests use the real
+schema through FakePool.
+"""
+
+import asyncio
+import json
+import os
+from contextlib import asynccontextmanager
+from datetime import date
+from types import SimpleNamespace
+
+import asyncpg
+import pytest
+from dbutil import FakePool, seeded_schema
+from dotenv import load_dotenv
+from livekit.agents import StopResponse, ToolError, llm
+
+from receptionist import (
+    BASE_INSTRUCTIONS,
+    CallState,
+    DraftCutter,
+    Receptionist,
+    guarded,
+    instructions_for,
+    make_llm,
+    open_call,
+    prompt_block,
+    speakable,
+)
+from tools.lookup import Clinic, load_clinic
+
+CLINIC = Clinic(
+    1, "Test Clinic", "Asia/Kolkata",
+    {"Blood Test": (1, 15), "ECG": (2, 20)},
+    {"Dr. A": (1, "General Physician")},
+)  # fmt: skip
+TOOLS = {
+    "check_availability", "find_my_appointments", "prepare_booking", "prepare_cancel",
+    "prepare_reschedule", "confirm_pending", "discard_pending",
+}  # fmt: skip
+
+
+class FakeSpeech:
+    """Stands in for the SDK's SpeechHandle: did the read-back finish, was it cut off?"""
+
+    def __init__(self, done=True, interrupted=False):
+        self._done, self.interrupted = done, interrupted
+
+    def done(self):
+        return self._done
+
+
+class StubSession:
+    def __init__(self, speech_done=True, interrupted=False):
+        self.said, self.speech_done, self.interrupted = [], speech_done, interrupted
+
+    def say(self, text, *, allow_interruptions=True, **kwargs):
+        self.said.append((text, allow_interruptions))
+        return FakeSpeech(self.speech_done, self.interrupted)
+
+
+class StubCtx:
+    """Just enough of RunContext for our tools; records what the SDK would have been asked."""
+
+    def __init__(self, state, interrupted=False, session=None):
+        self.userdata, self.interrupted = state, interrupted
+        self.interruptions_blocked, self.fillers = False, []
+        self.session = session or StubSession()
+
+    def disallow_interruptions(self):
+        if self.interrupted:
+            raise RuntimeError("already interrupted")
+        self.interruptions_blocked = True
+
+    @asynccontextmanager
+    async def with_filler(self, source, *, delay=0, **kwargs):
+        self.fillers.append((source, delay))
+        yield
+
+
+def call(agent, name, ctx, **kwargs):
+    tool = next(t for t in agent.tools if t.info.name == name)
+    return tool._func(agent, ctx, **kwargs)  # the plain async method behind @function_tool
+
+
+def test_prompt_block_holds_clinic_data_and_todays_date_but_no_date_format_rules():
+    text = prompt_block(CLINIC, date(2026, 11, 29))
+    assert "Test Clinic" in text and "Blood Test (15 min)" in text and "ECG (20 min)" in text
+    assert "Dr. A, General Physician" in text and "Today is Sunday 29 November 2026." in text
+    assert "YYYY" not in text and "YYYY" not in BASE_INSTRUCTIONS  # never ask callers for a format
+    assert "as the caller said them" in BASE_INSTRUCTIONS
+
+
+def test_tools_are_registered_with_strict_schemas_within_the_token_budget():
+    schemas = llm.ToolContext(Receptionist("x").tools).parse_function_tools("openai")
+    by_name = {s["function"]["name"]: s["function"] for s in schemas}
+    assert set(by_name) == TOOLS
+    assert all(f["strict"] and f["parameters"]["additionalProperties"] is False
+               for f in by_name.values())  # fmt: skip
+    # Re-sent on EVERY request against Groq's 8K tokens/minute: about 700 tokens at this size.
+    assert len(json.dumps(schemas)) < 3000
+
+
+def run_guarded(fn, error=None):
+    async def go():
+        ready = asyncio.get_running_loop().create_future()
+        ready.set_result(("pool", "clinic")) if error is None else ready.set_exception(error)
+        ctx = StubCtx(SimpleNamespace(ready=ready))
+        return await guarded(ctx, fn), ctx
+
+    return asyncio.run(go())
+
+
+def test_guarded_passes_results_through_and_arms_a_filler():
+    async def fn(pool, clinic):
+        return f"{pool}-{clinic}"
+
+    result, ctx = run_guarded(fn)
+    assert result == "pool-clinic" and ctx.fillers == [("One moment while I check.", 0.4)]
+
+
+def test_guarded_turns_bad_input_into_a_tool_error_with_our_message():
+    async def fn(pool, clinic):
+        raise ValueError("No single service matches 'x'.")
+
+    with pytest.raises(ToolError, match="No single service"):
+        run_guarded(fn)
+
+
+@pytest.mark.parametrize(
+    "exc", [TimeoutError(), OSError(), asyncpg.InterfaceError("closed"), asyncpg.PostgresError()]
+)
+def test_guarded_turns_database_trouble_into_a_plain_failure_message(exc):
+    async def fn(pool, clinic):
+        raise exc
+
+    with pytest.raises(ToolError, match="did not respond"):
+        run_guarded(fn)
+
+
+def test_a_failed_startup_surfaces_as_a_tool_error_not_a_crash():
+    async def fn(pool, clinic):
+        return "unreachable"
+
+    with pytest.raises(ToolError, match="did not respond"):
+        run_guarded(fn, error=OSError("db down"))
+
+
+def test_open_call_gives_a_working_pool_and_the_real_clinic():
+    load_dotenv()
+    url = os.environ.get("DATABASE_URL", "")
+    if not url or "user:password@host" in url:
+        pytest.skip("DATABASE_URL not configured")
+
+    async def go():
+        pool, clinic = await open_call()
+        try:
+            return clinic, await pool.fetchval("SELECT 1")
+        finally:
+            await pool.close()
+
+    clinic, one = asyncio.run(go())
+    assert one == 1 and clinic.name == "Sunrise Diagnostic Centre"
+
+
+def test_agent_module_imports_and_exposes_the_entrypoint():
+    import agent
+
+    assert callable(agent.entrypoint)
+
+
+def finished(result=None, error=None):
+    async def go():
+        fut = asyncio.get_running_loop().create_future()
+        fut.set_exception(error) if error else fut.set_result(result)
+        return await instructions_for(CallState(ready=fut))
+
+    return asyncio.run(go())
+
+
+def test_instructions_include_the_clinic_when_the_database_is_up():
+    text, pool = finished(("the-pool", CLINIC))
+    assert pool == "the-pool" and "Test Clinic" in text and "unavailable" not in text
+
+
+def test_a_down_database_gives_an_honest_prompt_not_a_crash():
+    text, pool = finished(error=OSError("db down"))
+    assert pool is None and "unavailable" in text and "Never pretend" in text
+
+
+# ---- the write tools, end to end (no LLM) ------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def db():
+    yield from seeded_schema()
+
+
+def scenario(db, pool=None, interrupted=False, session=None):
+    """(agent, ctx, pool) wired to a real seeded schema; create inside a running loop."""
+
+    async def build():
+        p = pool or FakePool(db["schema"])
+        ready = asyncio.get_running_loop().create_future()
+        ready.set_result((p, await load_clinic(FakePool(db["schema"]))))
+        ctx = StubCtx(CallState(ready=ready), interrupted, session)
+        return Receptionist("x"), ctx, p
+
+    return build()
+
+
+BOOKING = {"service": "consultation", "doctor": "sharma", "day": "2031-01-27", "at_time": "09:00",
+           "patient_name": "Asha Rao", "phone": "98765 43210"}  # fmt: skip
+
+
+async def prepare(agent, ctx, **kwargs):
+    """A prepare tool speaks the read-back and then stops the model from adding anything."""
+    with pytest.raises(StopResponse):
+        await call(agent, "prepare_booking", ctx, **kwargs)
+
+
+def test_the_booking_flow_is_spoken_by_code_then_confirmed(db):
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            await prepare(agent, ctx, **BOOKING)
+            wrote_early = await pool.fetchval("SELECT count(*) FROM appointments")
+            pending = ctx.userdata.pending
+            confirmed = await call(agent, "confirm_pending", ctx)
+            return wrote_early, pending, confirmed, ctx
+        finally:
+            await pool.close()
+
+    wrote_early, pending, confirmed, ctx = asyncio.run(go())
+    (spoken, interruptible), = ctx.session.said
+    assert spoken == f"To confirm: {pending.readback}. Is that correct?"
+    assert "phone number 9 8 7 6 5 4 3 2 1 0" in spoken  # digit by digit, from the stored value
+    assert interruptible is False  # a required disclosure: it cannot be cut off half-way
+    assert wrote_early == 0 and pending.delivered()
+    assert confirmed.startswith("Confirmed: the appointment is booked. Reference number")
+    assert ctx.userdata.pending is None and ctx.interruptions_blocked
+    assert ("One moment while I do that.", 0.4) in ctx.fillers
+
+
+def test_a_correction_replaces_the_stored_number_and_the_new_number_is_what_is_spoken(db):
+    """The call that went wrong: the number was misheard, the caller corrected it."""
+
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-28", "phone": "9876500004"})
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-28", "phone": "9876500001"})
+            await call(agent, "confirm_pending", ctx)
+            row = await pool.fetchrow(
+                "SELECT patient_phone FROM appointments WHERE start_time = '2031-01-28 09:00+05:30'"
+            )
+            return ctx, row
+        finally:
+            await pool.close()
+
+    ctx, row = asyncio.run(go())
+    first, second = (text for text, _ in ctx.session.said)
+    assert "9 8 7 6 5 0 0 0 0 4" in first and "9 8 7 6 5 0 0 0 0 4" not in second
+    assert "phone number 9 8 7 6 5 0 0 0 0 1" in second  # what the caller heard last
+    assert row["patient_phone"] == "+919876500001"  # ...is exactly what was written
+
+
+@pytest.mark.parametrize(
+    "session",
+    [StubSession(speech_done=False), StubSession(interrupted=True)],
+    ids=["still-playing", "cut-off"],
+)
+def test_a_yes_does_not_count_until_the_whole_read_back_was_delivered(db, session):
+    async def go():
+        agent, ctx, pool = await scenario(db, session=session)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-29"})
+            with pytest.raises(ToolError, match="did not finish playing"):
+                await call(agent, "confirm_pending", ctx)
+            return await pool.fetchval("SELECT count(*) FROM appointments WHERE start_time = "
+                                       "'2031-01-29 09:00+05:30'")  # fmt: skip
+        finally:
+            await pool.close()
+
+    assert asyncio.run(go()) == 0  # nothing was written
+
+
+def test_confirm_with_nothing_pending_is_refused(db):
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            return await call(agent, "confirm_pending", ctx)
+        finally:
+            await pool.close()
+
+    with pytest.raises(ToolError, match="Nothing is waiting"):
+        asyncio.run(go())
+
+
+def test_a_stale_pending_action_cannot_be_confirmed(db):
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-02-03"})
+            ctx.userdata.pending.created -= 200  # the read-back was 200 s ago
+            return await call(agent, "confirm_pending", ctx)
+        finally:
+            await pool.close()
+
+    with pytest.raises(ToolError, match="Nothing is waiting"):
+        asyncio.run(go())
+
+
+def test_a_failed_request_speaks_nothing_and_clears_the_old_pending_action(db):
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-02-04"})
+            with pytest.raises(ToolError, match="Valid services"):
+                await call(agent, "prepare_booking", ctx, **BOOKING | {"service": "massage"})
+            return ctx
+        finally:
+            await pool.close()
+
+    ctx = asyncio.run(go())
+    assert ctx.userdata.pending is None  # a later stray "yes" cannot confirm the old request
+    assert len(ctx.session.said) == 1  # only the valid request was ever read back
+
+
+def test_discard_forgets_the_pending_action(db):
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-02-05"})
+            text = await call(agent, "discard_pending", ctx)
+            return text, ctx.userdata.pending
+        finally:
+            await pool.close()
+
+    text, pending = asyncio.run(go())
+    assert "Nothing was saved" in text and pending is None
+
+
+def test_an_unknown_outcome_keeps_the_action_and_a_retry_books_once(db):
+    async def go():
+        flaky = FakePool(db["schema"], fail_first=1)
+        agent, ctx, pool = await scenario(db, pool=flaky)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-30"})
+            first = await call(agent, "confirm_pending", ctx)
+            kept = ctx.userdata.pending is not None
+            second = await call(agent, "confirm_pending", ctx)  # connection is back
+            rows = await pool.fetchval(
+                "SELECT count(*) FROM appointments WHERE start_time = '2031-01-30 09:00+05:30'"
+            )
+            return first, kept, second, rows
+        finally:
+            await pool.close()
+
+    first, kept, second, rows = asyncio.run(go())
+    assert "Do NOT say it is done" in first and "Confirmed" not in first and kept
+    assert second.startswith("Confirmed") and rows == 1
+
+
+def test_an_interrupted_call_does_not_write(db):
+    async def go():
+        agent, ctx, pool = await scenario(db, interrupted=True)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-31"})
+            with pytest.raises(ToolError, match="interrupted"):
+                await call(agent, "confirm_pending", ctx)
+            return await pool.fetchval(
+                "SELECT count(*) FROM appointments WHERE start_time = '2031-01-31 09:00+05:30'"
+            )
+        finally:
+            await pool.close()
+
+    assert asyncio.run(go()) == 0
+
+
+# ---- one voice per turn: configuration and speech cleanup ----------------------------------------
+
+
+def test_the_llm_is_configured_so_replies_cannot_run_on(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-not-real")
+    opts = make_llm()._opts
+    assert opts.parallel_tool_calls is False  # never a tool call plus words plus a second tool
+    assert opts.temperature <= 0.3 and opts.max_completion_tokens <= 300
+
+
+def test_the_prompt_forbids_speaking_beside_a_tool_and_restating_details():
+    for rule in ("write no words in that reply", "never restate details yourself",
+                 "Never change or round a time", "Never call a tool until you have every value"):
+        assert rule in BASE_INSTRUCTIONS  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("said", "spoken"),
+    [("Is that right?...... ok", "Is that right?. ok"), ("At 5:30\u202fPM", "At 5:30 PM"),
+     ("Wait\u2026 sure", "Wait. sure"), ("Plain sentence.", "Plain sentence.")],
+)  # fmt: skip
+def test_text_is_cleaned_before_it_reaches_the_voice(said, spoken):
+    assert speakable(said) == spoken
+
+
+def stream(*pieces):
+    """What the caller would hear when the model streams its reply in these pieces."""
+    cutter = DraftCutter()
+    return "".join(cutter.feed(piece) for piece in pieces)
+
+
+@pytest.mark.parametrize(
+    ("pieces", "heard"),
+    [
+        # the real glitch from the live call: extra drafts glued on with no space
+        (["What time on Monday works for you?May I have your name and phone number, please?"],
+         "What time on Monday works for you?"),
+        (["What time works?M", "ay I have your name?"], "What time works?"),  # across chunks
+        (["What time works?", "And what time would you prefer?"], "What time works?"),
+        (["Is that right?...... Okay then."], "Is that right?."),  # padding dots
+        (["Which day", "\u2026 I mean which time?"], "Which day"),
+        (["Booked.Reference number 4."], "Booked."),
+    ],
+)  # fmt: skip
+def test_a_second_draft_is_cut_but_the_first_is_kept(pieces, heard):
+    assert stream(*pieces) == heard
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "What time works for you? Also, may I have your name?",  # two real questions
+        "Dr. Nair is free at 5:30 p.m. today. Shall I book it?",  # abbreviations
+        "Your appointment is on Monday 30 November at 5.30 PM. Anything else?",
+        "Sure, I can help. What day would you like?",
+    ],
+)
+def test_normal_replies_are_never_touched(reply):
+    assert stream(reply) == reply
+    assert stream(*reply) == reply  # even streamed one character at a time

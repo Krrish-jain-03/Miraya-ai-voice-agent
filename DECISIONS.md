@@ -1,0 +1,224 @@
+# Decision Log
+
+Each entry records a trade-off: what we chose, what we rejected, why, and the measurable impact.
+
+Template:
+
+```
+## D-XXX: <short title>
+- **Date:**
+- **Phase:**
+- **Decision:**
+- **Alternatives rejected:**
+- **Why:**
+- **Measurable impact:** (leave "pending" until measured)
+```
+
+---
+
+## D-001: Python 3.12 via uv instead of the system Python 3.14
+
+- **Date:** 2026-11-26
+- **Phase:** 0
+- **Decision:** Pin the project to Python 3.12 with `uv` (`.python-version`, `requires-python >=3.12`).
+- **Alternatives rejected:** Use the system Python 3.14; use the global `pip` install.
+- **Why:** Voice-AI SDKs and plugins usually lag the newest Python release, so 3.12 is the safer choice. `uv` makes the version reproducible and keeps the virtualenv inside the project.
+- **Measurable impact:** Pending. Will confirm that `livekit-agents` and its plugins install cleanly on 3.12 in Phase 1.
+
+## D-002: Ruff for lint, pytest for tests, no formatter config yet
+
+- **Date:** 2026-11-26
+- **Phase:** 0
+- **Decision:** Use `ruff check` as the single linter and `pytest` as the test runner. Enable the `E`, `F`, `I`, `B`, and `UP` rule sets.
+- **Alternatives rejected:** flake8 + isort + black (three tools to configure and keep in sync).
+- **Why:** One fast tool covers linting and import sorting, and it matches the verification rule in `CLAUDE.md`.
+- **Measurable impact:** Pending. Will be measured by the lint and test run times in CI-style checks.
+
+## D-003: Own-key provider plugins (Deepgram, Groq) instead of LiveKit Inference
+
+- **Date:** 2026-11-26
+- **Phase:** 1
+- **Decision:** STT `deepgram.STT(nova-3)`, LLM `groq.LLM(llama-3.3-70b-versatile)`, TTS `deepgram.TTS(aura-2-asteria-en)`, using our own API keys.
+- **Alternatives rejected:** LiveKit Inference (billed against LiveKit credits, quota-limited on the Build plan); Deepgram Flux STT (built-in turn detection would couple STT and turn logic before we have a baseline).
+- **Why:** Keeps spend at ₹0 and each provider's usage visible. Plugins are installed at livekit-agents 1.9.0.
+- **Measurable impact:** Pending. Baseline P50/P95 E2E to be measured from `logs/metrics.jsonl`. Risk: Groq free-tier rate limits and one-time Deepgram credit.
+
+## D-004: Local `v1-mini` turn detector + Silero VAD, VAD-mode interruptions
+
+- **Date:** 2026-11-26
+- **Phase:** 1
+- **Decision:** `inference.TurnDetector(version="v1-mini")` for end-of-turn, Silero VAD, and `interruption.mode="vad"`.
+- **Alternatives rejected:** VAD-only endpointing (interrupts users who pause mid-sentence); full `v1` model (cloud, quota-limited on Build plan, falls back to v1-mini at the limit anyway); `adaptive` interruption mode (default in dev, relies on LiveKit Inference quota).
+- **Why:** Runs on local CPU for free and keeps results reproducible across eval runs. Trade-off: `v1-mini` uses audio only, and VAD mode may treat a cough or "uh-huh" as a barge-in.
+- **Measurable impact:** Pending. Compare end_of_turn_delay and false-interruption count against `v1`/adaptive in Phase 4.
+
+## D-005: Log the SDK's own per-turn metrics, whitelisted, one JSONL line per turn
+
+- **Date:** 2026-11-26
+- **Phase:** 1
+- **Decision:** Subscribe to `conversation_item_added` and log `transcription_delay`, `end_of_turn_delay`, `llm_node_ttft`, `tts_node_ttfb`, `e2e_latency` via a field whitelist, merged into one line per turn.
+- **Alternatives rejected:** Computing E2E ourselves by summing component timings (an estimate that can drift from reality); the deprecated session-level `metrics_collected` event; logging whole metrics objects (could carry text or new fields).
+- **Why:** The SDK measures E2E from end of user speech to start of agent response, matching our definition. A whitelist means a new SDK field can never leak PII (DPDP). JSONL append survives crashes and loads straight into pandas.
+- **Measurable impact:** Pending. Caveat: `e2e_latency` is "agent began responding", so it may omit client-side playback and network delay. Cross-check against a recorded session in Phase 5.
+
+## D-006: Exclusion constraint for double-booking, not app-level checks or row locks
+
+- **Date:** 2026-11-26
+- **Phase:** 2
+- **Decision:** `EXCLUDE USING gist (practitioner_id WITH =, tstzrange(start_time, end_time) WITH &&) WHERE (status = 'booked')` on `appointments` (needs `btree_gist`).
+- **Alternatives rejected:** `SELECT` then `INSERT` in app code (race: two callers both see the slot free); `SELECT ... FOR UPDATE` (locks existing rows, cannot lock a slot that does not exist yet); advisory locks (correctness would depend on every code path remembering to take them).
+- **Why:** The database is the only component that sees all concurrent writers, so it is the right arbiter. Half-open `[start, end)` ranges allow back-to-back slots; the `WHERE status = 'booked'` filter lets cancellation free a slot.
+- **Measurable impact:** Verified on real Neon: 20 concurrent inserts for one slot gave exactly 1 success and 19 `ExclusionViolationError`.
+
+## D-007: asyncpg + plain SQL schema file instead of an ORM or Alembic
+
+- **Date:** 2026-11-26
+- **Phase:** 2
+- **Decision:** `asyncpg` with hand-written SQL, `schema.sql` applied by a small `migrate.py` in one transaction. `statement_cache_size=0` and `SET LOCAL search_path` for Neon's PgBouncer pooler.
+- **Alternatives rejected:** SQLAlchemy/ORM (extra layer to explain, hides the constraint behavior we need to show); Alembic (migration-history overhead for one schema and one developer); psycopg3 (fine, but asyncpg is the more common async choice and faster).
+- **Why:** Fewer moving parts, and every query is visible in an interview. Transaction-pooled connections drop session state, so per-transaction `SET LOCAL` and no prepared-statement cache keep behavior correct.
+- **Measurable impact:** Pending. Revisit migrations (Alembic) if the schema starts changing after Phase 3. Known limit: re-running `migrate` on an existing schema fails and rolls back.
+
+## D-008: Tests run on real Neon in a throwaway schema
+
+- **Date:** 2026-11-26
+- **Phase:** 2
+- **Decision:** Each DB test module creates `test_<random>` schema, migrates into it, and drops it afterwards.
+- **Alternatives rejected:** Mocked DB (cannot prove the exclusion constraint or concurrency); a separate Neon branch for tests (cleaner isolation but more manual setup); a local Docker Postgres (extra install, differs from production Neon).
+- **Why:** The guarantees we claim live inside Postgres, so only a real Postgres can prove them. A throwaway schema keeps seed data untouched.
+- **Measurable impact:** DB suite takes about 25-50 s because of remote round trips. If Phase 5 needs faster runs, consider a local Postgres for unit tests only.
+
+## D-009: Generic code, one diagnostic clinic as seed data
+
+- **Date:** 2026-11-26
+- **Phase:** 2
+- **Decision:** The demo is "Sunrise Diagnostic Centre" with 3 doctors on morning (08-11), afternoon (12-15), evening (16-19) shifts and 4 services, all in `seed_data.json`. Code stays clinic-agnostic.
+- **Alternatives rejected:** A diagnostic-only agent with hard-coded behavior (breaks rule #9 and the "swap the JSON, get a dental clinic" claim); a multi-specialty demo with many clinics (less realistic, harder to explain on a call).
+- **Why:** One concrete clinic makes demos and evals feel real, while data-driven code keeps the project reusable. Non-overlapping shifts mean Phase 5 evals must create deliberate collisions (same doctor, same slot) to exercise the constraint.
+- **Measurable impact:** Pending. Seed loader is idempotent (second run adds 0 clinics).
+
+## D-010: 5-minute slot grid computed in SQL
+
+- **Date:** 2026-11-27
+- **Phase:** 3
+- **Decision:** Free slots are every 5-minute start inside a working window where the service fits, minus overlaps with booked appointments, computed by one SQL query (`generate_series`). `book` validates against the same query.
+- **Alternatives rejected:** A fixed grid per service length (15/20/30 min services would not share slots); storing pre-generated slot rows (goes stale, needs a job to refill, duplicates the constraint's job); computing slots in Python (two sources of truth for "is this a real slot").
+- **Why:** One grid fits every duration the clinics use, and a single query powers both `check_availability` and booking validation, so they cannot disagree. Back-to-back slots stay allowed because ranges are half-open.
+- **Measurable impact:** Verified: 33 slots for a 20-min service in a 3-hour shift, no slot spills past shift end. Cost: a long day returns many slots, so the tool layer must offer only a few (Turn 5).
+
+## D-011: An idempotency key only counts while its appointment is still 'booked'
+
+- **Date:** 2026-11-27
+- **Phase:** 3
+- **Decision:** The "already done" lookup joins the key to its appointment and requires `status = 'booked'`. When a patient re-books a slot they earlier cancelled, the stale key is re-pointed at the new appointment (`ON CONFLICT DO UPDATE`).
+- **Alternatives rejected:** Trusting any existing key (found in review: it confirms a booking that was cancelled, which breaks "never confirm uncommitted writes"); deleting the key on cancel (loses the audit trail and races with retries); adding a time-to-live to keys (a patient could be wrongly refused or wrongly confirmed near the boundary).
+- **Why:** The key answers "did this exact request succeed and still hold?". If the appointment is gone, the honest answer is no.
+- **Measurable impact:** Verified: book, cancel, book again gives a new appointment ID with one key row. 20 identical concurrent requests produce exactly 1 booking and 19 replays.
+
+## D-012: Cancel is naturally idempotent and every lookup is scoped by phone
+
+- **Date:** 2026-11-27
+- **Phase:** 4a
+- **Decision:** `cancel` is one `UPDATE ... WHERE id AND patient_phone AND status = 'booked' RETURNING id`, with no key-table row. `find_appointments` and `cancel` both include the phone in the SQL. A wrong ID and someone else's appointment both return `not_found`; an unknown phone returns an empty list.
+- **Alternatives rejected:** A key row for cancel (the key table points at an appointment, and a repeat cancel changes nothing anyway); reading the row, then updating (two cancels could both pass the check); letting callers search by name or list by date (leaks other patients' data, DPDP).
+- **Why:** The status condition makes a repeat cancel a no-op that reports `already_cancelled`. Putting the phone in the query means the database enforces ownership, so a prompt mistake cannot expose other patients.
+- **Measurable impact:** Verified: wrong phone changes nothing, double cancel is safe, a cancelled slot is free again.
+
+## D-013: Reschedule is one transaction that cancels first, then inserts
+
+- **Date:** 2026-11-27
+- **Phase:** 4b
+- **Decision:** `reschedule` runs cancel old, insert new, write key in one transaction. The retry check (live key) runs before the old-status check, and the old appointment is read whatever its status.
+- **Alternatives rejected:** Two separate calls (a crash between them leaves no appointment); insert first, then cancel (a move to an overlapping time on the same doctor is rejected by the exclusion constraint because the old row still holds the range); checking status first (a retry after success would see the old row cancelled and report "not found" for a move that worked).
+- **Why:** The transaction makes the move all-or-nothing, and cancel-first lets the constraint judge only other patients. If the insert fails, the rollback restores the old booking with no cleanup code.
+- **Measurable impact:** Verified: 10 patients moving into one slot gave 1 winner and 9 `slot_taken`, and every loser kept their original booking. **Known limit:** many identical requests for one appointment are released one at a time (about 0.3 s each at 161 ms per round trip), so 20 at once exceeded our 3 s query cap. Kept the cap; the test uses 5. Revisit in Phase 4 if one-statement queries cut the round trips.
+
+## D-014: Neon database moved from us-east-1 to ap-southeast-1 (Singapore)
+
+- **Date:** 2026-11-27
+- **Phase:** 3
+- **Decision:** Recreated the Neon project in ap-southeast-1, the closest region for users in India.
+- **Alternatives rejected:** Staying in us-east-1 (about 500 ms per query round trip, which would consume most of the 800 ms latency budget on any tool call); a region in Europe (closer than the US but still farther than Singapore).
+- **Why:** Every booking tool call costs several database round trips, so distance multiplies. Region should have been chosen in Phase 2.
+- **Measurable impact:** Median round trip 500 ms to 161 ms; full test suite 300 s to about 170-270 s. `book()` still makes about 6 round trips (about 1 s), so a filler phrase is still needed and Phase 4 should reduce round trips.
+
+## D-015: Phase 1 latency baseline (no tuning), the "before" for Phase 4
+
+- **Date:** 2026-11-27
+- **Phase:** 1 (measured), 4 (to improve)
+- **Decision:** Freeze the first untuned measurement as the baseline: `lk agent console`, Deepgram nova-3 STT, Groq `openai/gpt-oss-120b`, Deepgram aura-2 TTS, Silero VAD, turn detector v1-mini, 29 user turns, no tools. Raw lines kept in `logs/baseline_phase1_console.jsonl` (numbers only, gitignored).
+- **Alternatives rejected:** Tuning before measuring (no way to prove any change helped); using single best turns (hides the tail).
+- **Why:** Phase 4 claims must be before/after on the same metric definition (end of user speech to first audible agent byte).
+- **Measurable impact:** E2E median 1.81 s, P95 3.82 s (targets 0.8 s and 1.5 s). Medians: end_of_turn_delay 0.77 s, transcription_delay 0.51 s, LLM TTFT 0.48 s, TTS TTFB 0.39 s. 7 of 29 turns had end_of_turn_delay near 2.5 s (a suspiciously tight cluster, likely a turn-detector cap; unverified). Caveats: console mode has no WebRTC network leg, and this run had no tool calls, so tool turns will be slower.
+
+## D-016: Tools take names, code resolves them; clinic facts and a 7-day calendar go in the prompt
+
+- **Date:** 2026-11-27
+- **Phase:** 5a
+- **Decision:** Tools accept `service` and `doctor` as spoken names; `resolve()` matches exact first, then a unique substring, and refuses to guess (the error lists the valid options). Dates are passed as `YYYY-MM-DD`, picked from a 7-day calendar written into the prompt at call start. Tools return one short sentence of at most 5 evenly spaced times.
+- **Alternatives rejected:** Letting the model pass numeric ids (it would invent or misremember them and silently book the wrong thing); letting the model compute dates (calendar errors); returning every free slot (about 33 per doctor per day, unusable by voice and costly in Groq tokens).
+- **Why:** Names are what the caller says, and ids are an internal detail. A wrong name fails loudly with options; a wrong id fails silently. Clinic names and services come from database rows, so a different clinic needs no code change (rule 9).
+- **Measurable impact:** Two tool schemas total about 800 characters (about 200 tokens), guarded by a test (under 1,200) because they are re-sent every turn against an 8K tokens/minute cap. Unverified until the live run: how `gpt-oss-120b` behaves with strict schemas.
+
+## D-017: One database pool per call, opened in the background; honest degraded mode
+
+- **Date:** 2026-11-27
+- **Phase:** 5a
+- **Decision:** The pool is created inside the job's entrypoint as a background task while the voice models load. If it fails, the agent still answers, with a prompt that says the scheduling system is unavailable, and tools return a plain failure message.
+- **Alternatives rejected:** A pool at worker start (an asyncpg pool is bound to the event loop that creates it, and prewarm runs outside the job's loop; each call also runs in its own process, so it could not be shared anyway); a connection per tool call (about 2 s connect time each); crashing the call on startup failure (the caller hears silence).
+- **Why:** Opening in the background overlaps the roughly 2 s connect with model loading, and degrading honestly follows rule 3: never imply a booking can happen when it cannot.
+- **Measurable impact:** Pool cost is paid once at call start, not per turn. A down database now gives a spoken apology instead of a dead line (tested with a failed startup future).
+
+## D-018: Writes are two steps: prepare stores one pending action, confirm takes no arguments
+
+- **Date:** 2026-11-28
+- **Phase:** 5b
+- **Decision:** `prepare_booking`, `prepare_cancel`, `prepare_reschedule` validate and store ONE `PendingAction` in per-call state and return the read-back sentence. `confirm_pending()` has no parameters and executes exactly the stored action. Every prepare clears the previous pending action first (even if it then fails), pending actions expire after 90 s, and `discard_pending` clears on "never mind". An unknown outcome (timeout, dropped connection) keeps the action pending for an identical retry (same idempotency key), capped at 3 attempts.
+- **Alternatives rejected:** One `book_appointment(..., confirmed=True)` tool (the model can set the flag without asking, and can change a detail between read-back and write); merging cancel and reschedule into one tool where a missing time means cancel (a forgotten argument would destroy a booking); letting the model write the success sentence (a hallucinated "booked" is the failure we exist to prevent).
+- **Why:** What is read back is, by construction, what is written, and "Confirmed" text is produced by code only when the database returned an id. Clearing on every prepare closes the hole where an old request is confirmed by a later, unrelated "yes".
+- **Measurable impact:** Tested without an LLM: nothing is written by prepare, the row equals the read-back, a lost reply plus retry gives one row, a taken slot is reported not overwritten, and a dead database never produces "Confirmed". **Known limit:** the code cannot hear "yes"; the prompt must make the model call confirm only after a clear yes. Phase 5 evals must test this (including a caller who says "no" or "wait").
+
+## D-019: Full phone number read back; fillers via the SDK; seven tools cost about 700 tokens
+
+- **Date:** 2026-11-28
+- **Phase:** 5b
+- **Decision:** The read-back speaks the whole phone number digit by digit. Slow database steps use the SDK's `ctx.with_filler(text, delay=0.4)` with fixed phrases, and `confirm_pending` calls `ctx.disallow_interruptions()`. The `livekit-agents` requirement is now `>=1.9,<2` because `with_filler` is used.
+- **Alternatives rejected:** Last-4-digits read-back (cannot catch a misheard digit earlier in the number; the privacy gain only matters on speakerphone); a hand-written filler timer (the SDK version only speaks after the session has been idle for the delay, so it cannot talk over the caller); LLM-written fillers (a second LLM call costs tokens and latency); leaving writes interruptible (a barge-in could abort a write mid-way).
+- **Why:** Speech-to-text errors in phone numbers are the most damaging mistake, and they are only catchable if the caller hears every digit. Digits are spoken to the caller and never written to logs.
+- **Measurable impact:** The seven tool schemas total 2,753 characters (about 700 tokens), re-sent on every request against Groq's 8K tokens/minute cap, so a test caps them at 3,000 characters. Unverified until the live run: that the filler fires at the right time and that `gpt-oss-120b` uses the tools correctly.
+
+## D-020: Code resolves days and times; the model passes what the caller said
+
+- **Date:** 2026-11-29
+- **Phase:** 5
+- **Decision:** `parse_day` and `parse_time` accept natural speech (monday, tomorrow, the 15th, 5 december, 10 am, 2:30 pm, ISO) and resolve it against today's date in the clinic's time zone. The prompt carries only today's date, not a calendar, and tells the model never to ask for a format.
+- **Alternatives rejected:** Telling the model to emit `YYYY-MM-DD` from a 7-day list (in the first live call the list was missing, so the model asked the caller for a date format, the worst experience reported); letting the model do date arithmetic (calendar errors); a keyword gate on intent (the model interprets meaning, code only validates structure).
+- **Why:** Format demands tire callers, and a date list costs tokens on every request. The read-back always speaks the fully resolved date and AM/PM, so a misread day or time is audible to the caller.
+- **Measurable impact:** 20 phrasings resolved and 6 unclear ones asked "which day?" in tests. Live behavior with real voice still to be confirmed.
+
+## D-021: The read-back is spoken by code, with a delivery receipt, and the model stays silent after it
+
+- **Date:** 2026-11-30
+- **Phase:** 5
+- **Decision:** `prepare_*` tools speak the exact stored read-back through `session.say(..., allow_interruptions=False)` and raise `StopResponse`, so the model adds nothing. `confirm_pending` refuses unless that speech finished and was not interrupted (a delivery receipt on the pending action). A correction must go through a new prepare call, which replaces the stored action.
+- **Alternatives rejected:** Letting the model paraphrase the read-back (reproduced: after a corrected phone number it spoke a new read-back from memory without storing it, so spoken and stored values diverged); a model-supplied "confirmed" flag (not evidence); making the read-back interruptible (a cut-off disclosure cannot count as heard).
+- **Why:** What the caller hears must be exactly what would be written (CLAUDE.md rule 4, and LiveKit's guidance that required output is owned by code while the model owns understanding). It also removes one LLM request per prepare step.
+- **Measurable impact:** Replay with a wrong phone then a correction: the second read-back spoke the corrected number and the stored action matched it (tested, including the written row). Token cost of the same 7-turn booking fell from about 47K (first live call) to about 11K. A caller's "yes" during the roughly 8 s read-back waits until it ends, which is accepted for safety.
+
+## D-022: gpt-oss-120b on Groq produces run-on replies; mitigations and a draft cutter
+
+- **Date:** 2026-11-30
+- **Phase:** 5
+- **Decision:** Keep `openai/gpt-oss-120b`, but set `parallel_tool_calls=False`, `temperature=0.3`, `max_completion_tokens=300`, forbid words beside a tool call in the prompt, and add `DraftCutter` in `llm_node`, which cuts a reply at the first sentence end glued to more text ("?May", ".Reference") or a run of dots, while keeping "p.m." and "Dr." intact.
+- **Alternatives rejected:** `reasoning_effort="medium"` (measured 1 clean reply in 5, versus 0 in 5 at low, so no real gain for more tokens); `gpt-oss-20b` and `qwen/qwen3.8-27b` (blocked at the Groq organization level, so untested); trusting prompt wording alone (the glitch was reproduced by calling Groq directly with no LiveKit involved, and its own reasoning said "we should stop" while the reply continued).
+- **Why:** The repeated questions and "User didn't respond yet." text come from the model's output, not from our pipeline. The cutter makes the failure inaudible; it is hygiene on output, not intent classification. Each cut is logged without any text.
+- **Measurable impact:** Raw API trials of the exact conversation: 0 of 5 clean replies at low effort and 1 of 5 at medium. With the changes, a 7-turn replay gave exactly 7 spoken messages. **Open:** enable another model in Groq settings to compare; the cutter is a safety net, not a substitute for a reliable model.
+
+## D-023: Deepgram numerals on, and text sanitised before the voice
+
+- **Date:** 2026-11-30
+- **Phase:** 5
+- **Decision:** `deepgram.STT(..., numerals=True)` so spoken digits arrive as digits (the default was off). Before text-to-speech, runs of dots and non-breaking or thin spaces are replaced.
+- **Alternatives rejected:** Leaving numbers as words for the model to convert (a likely source of the misheard phone number); `smart_format` (also reformats phone numbers and times in ways our parsers do not expect).
+- **Why:** Phone digits are the most damaging transcription error, and the model was seen emitting dot runs and special spaces that a voice should not be asked to pronounce.
+- **Measurable impact:** Unverified with real voice. The sharp noise reported in the first 10 seconds is **not confirmed fixed**: the dot-run theory is only a hypothesis and the greeting audio itself has not yet been inspected.
