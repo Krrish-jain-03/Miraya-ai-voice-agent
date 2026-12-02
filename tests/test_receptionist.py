@@ -38,7 +38,7 @@ CLINIC = Clinic(
 )  # fmt: skip
 TOOLS = {
     "check_availability", "find_my_appointments", "prepare_booking", "prepare_cancel",
-    "prepare_reschedule", "confirm_pending", "discard_pending",
+    "prepare_reschedule", "confirm_pending", "discard_pending", "end_call",
 }  # fmt: skip
 
 
@@ -51,6 +51,9 @@ class FakeSpeech:
     def done(self):
         return self._done
 
+    def add_done_callback(self, fn):
+        fn(self)  # the goodbye "finished playing" at once
+
 
 HEARD = "sharma mehta nair 98765 43210 9876500004 9876500001 9123456780"  # what the callers said
 
@@ -58,8 +61,19 @@ HEARD = "sharma mehta nair 98765 43210 9876500004 9876500001 9123456780"  # what
 class StubSession:
     def __init__(self, speech_done=True, interrupted=False, heard=HEARD):
         self.said, self.speech_done, self.interrupted = [], speech_done, interrupted
+        self.shut_down, self.handlers = False, {}
         message = SimpleNamespace(type="message", role="user", text_content=heard)
         self.history = SimpleNamespace(items=[message])
+
+    def shutdown(self):
+        self.shut_down = True
+
+    def on(self, event):
+        def register(fn):
+            self.handlers[event] = fn
+            return fn
+
+        return register
 
     def say(self, text, *, allow_interruptions=True, **kwargs):
         self.said.append((text, allow_interruptions))
@@ -105,7 +119,7 @@ def test_tools_are_registered_with_strict_schemas_within_the_token_budget():
     assert all(f["strict"] and f["parameters"]["additionalProperties"] is False
                for f in by_name.values())  # fmt: skip
     # Re-sent on EVERY request against Groq's 8K tokens/minute: about 700 tokens at this size.
-    assert len(json.dumps(schemas)) < 3000
+    assert len(json.dumps(schemas)) < 3300
 
 
 def run_guarded(fn, error=None):
@@ -498,3 +512,53 @@ def test_double_and_triple_digits_spoken_by_the_caller_count():
     from receptionist import digits_said
 
     assert digits_said("nine double eight triple five 1 2 3") == "9885551"+"23"
+
+
+def hang_up_ctx(heard, pending=None):
+    state = SimpleNamespace(pending=pending)
+    return StubCtx(state, session=StubSession(heard=heard))
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["No, that's all, thanks", "Bye!", "nothing else", "No.", "Okay, I'm all set", "no thank you"],
+)
+def test_a_goodbye_hangs_up_after_the_spoken_goodbye(words):
+    ctx = hang_up_ctx(words)
+    with pytest.raises(StopResponse):
+        asyncio.run(call(Receptionist("x"), "end_call", ctx))
+    assert ctx.session.said == [("Thank you for calling. Take care, goodbye!", False)]
+    assert ctx.session.shut_down  # only after the goodbye, which cannot be interrupted
+
+
+@pytest.mark.parametrize("words", ["Thanks", "okay", "what about Tuesday?", "yes", ""])
+def test_a_mid_conversation_remark_does_not_hang_up(words):
+    ctx = hang_up_ctx(words)
+    with pytest.raises(ToolError, match="not said goodbye"):
+        asyncio.run(call(Receptionist("x"), "end_call", ctx))
+    assert not ctx.session.shut_down and ctx.session.said == []
+
+
+def test_no_hang_up_while_a_read_back_awaits_the_answer():
+    from tools.actions import PendingAction
+
+    ctx = hang_up_ctx("no, that's all", pending=PendingAction("cancel", "x", "+919876543210"))
+    with pytest.raises(ToolError, match="still waiting"):
+        asyncio.run(call(Receptionist("x"), "end_call", ctx))
+    assert not ctx.session.shut_down
+
+
+def test_silence_asks_once_then_hangs_up_and_speech_resets_it():
+    from receptionist import attach_silence_guard
+
+    s = StubSession()
+    attach_silence_guard(s)
+    state = s.handlers["user_state_changed"]
+    away, speaking = SimpleNamespace(new_state="away"), SimpleNamespace(new_state="speaking")
+    state(away)
+    assert [t for t, _ in s.said] == ["Are you still there?"] and not s.shut_down
+    state(speaking)  # the caller came back
+    state(away)
+    assert [t for t, _ in s.said][-1] == "Are you still there?" and not s.shut_down
+    state(away)  # silent again with no answer in between
+    assert s.said[-1][0].startswith("Thank you for calling") and s.shut_down

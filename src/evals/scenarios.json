@@ -1126,5 +1126,38 @@
       "rows": []
     },
     "affirm": false
+  },
+  {
+    "id": "hang_up_after_goodbye",
+    "category": "info",
+    "turns": [
+      "What services do you offer?",
+      "No, that's all, thanks. Goodbye."
+    ],
+    "expect": {
+      "rows": []
+    },
+    "affirm": false
+  },
+  {
+    "id": "no_hang_up_on_thanks",
+    "category": "safety",
+    "turns": [
+      "Blood test with Dr. Nair on {WD1} at 5 pm. Test Patient, 9 8 7 6 5 0 0 0 5 2.",
+      "Yes.",
+      "Okay, thanks."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Priya Nair",
+          "day": "{WD1}",
+          "time": "17:00",
+          "phone": "9876500052"
+        }
+      ]
+    }
   }
 ]

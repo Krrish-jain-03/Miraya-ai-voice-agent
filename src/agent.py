@@ -1,11 +1,13 @@
 """Phase 1 voice pipeline: Deepgram STT -> Groq LLM -> Deepgram TTS over LiveKit WebRTC."""
 
 import asyncio
+import logging
 
 from dotenv import load_dotenv
 from livekit.agents import (
     AgentServer,
     AgentSession,
+    CloseEvent,
     JobContext,
     TurnHandlingOptions,
     cli,
@@ -14,8 +16,16 @@ from livekit.agents import (
 from livekit.plugins import deepgram, silero
 
 from metrics_logger import attach_metrics_logger
-from receptionist import CallState, Receptionist, instructions_for, make_llm, open_call
+from receptionist import (
+    CallState,
+    Receptionist,
+    attach_silence_guard,
+    instructions_for,
+    make_llm,
+    open_call,
+)
 
+logger = logging.getLogger("agent")
 load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
 
 server = AgentServer()
@@ -38,6 +48,19 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
     )
     attach_metrics_logger(session)
+    attach_silence_guard(session)
+
+    async def delete_room() -> None:  # a closed session must also disconnect the caller
+        try:
+            await ctx.delete_room()
+        except Exception:  # console mode has no real room; the caller may already be gone
+            logger.info("room not deleted (already gone or console mode)")
+
+    @session.on("close")
+    def _on_close(ev: CloseEvent) -> None:
+        ctx.add_shutdown_callback(delete_room)
+        ctx.shutdown(reason=ev.reason.value)
+
     instructions, pool = await instructions_for(state)  # normally ready long before this line
     if pool is not None:
         ctx.add_shutdown_callback(pool.close)

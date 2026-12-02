@@ -59,7 +59,8 @@ BASE_INSTRUCTIONS = (
     "confirm_pending. If they say no or never mind, call discard_pending. "
     "Say booked, cancelled or moved only after confirm_pending reports Confirmed; if it reports "
     "a problem, tell the caller exactly that. Never read an id aloud; you may say the reference "
-    "number after a confirmed change."
+    "number after a confirmed change. When the caller says they need nothing else or says "
+    "goodbye, call end_call and write no words."
 )
 DOWN_NOTICE = (
     "The scheduling system is unavailable right now. Apologise, say you cannot check, book or "
@@ -238,6 +239,49 @@ def heard_doctor(ctx: RunContext[CallState], doctor: str | None) -> str | None:
     return doctor if any(t in said for t in names) else None
 
 
+GOODBYE = "Thank you for calling. Take care, goodbye!"
+FAREWELL = re.compile(
+    r"\b(bye|good ?bye|that'?s (all|it|everything)|that is (all|it)|nothing else|no,? thanks?"
+    r"|no,? thank you|i'?m (good|done|all set)|all set|see you|have a (good|great|nice))\b"
+)
+BARE_NO = {"no", "nope", "nah", "no.", "nope.", "nah."}
+
+
+def last_caller_words(ctx: RunContext[CallState]) -> str:
+    """The caller's most recent message, lower-cased ("" if they have said nothing)."""
+    for m in reversed(ctx.session.history.items):
+        if getattr(m, "type", "") == "message" and m.role == "user":
+            return (m.text_content or "").lower().strip()
+    return ""
+
+
+def said_goodbye(words: str) -> bool:
+    return bool(FAREWELL.search(words)) or words in BARE_NO
+
+
+def hang_up(session) -> None:
+    """Say goodbye from code, then close the call only once the whole goodbye has played."""
+    session.say(GOODBYE, allow_interruptions=False).add_done_callback(
+        lambda _: session.shutdown()
+    )
+
+
+def attach_silence_guard(session) -> None:
+    """Caller silent for the away timeout: ask once if they are there, then hang up."""
+    asked = {"n": 0}
+
+    @session.on("user_state_changed")
+    def _on_state(ev) -> None:
+        if ev.new_state == "speaking":
+            asked["n"] = 0
+        elif ev.new_state == "away":
+            asked["n"] += 1
+            if asked["n"] == 1:
+                session.say("Are you still there?")
+            else:
+                hang_up(session)
+
+
 async def stage(ctx: RunContext[CallState], make) -> None:
     """Validate a request, store it as THE pending action, and speak the read-back from code.
 
@@ -391,6 +435,16 @@ class Receptionist(Agent):
             return out.text
 
         return await guarded(ctx, run, filler="One moment while I do that.")
+
+    @function_tool
+    async def end_call(self, ctx: RunContext[CallState]) -> None:
+        """Hang up. Only when the caller said goodbye or that they need nothing else."""
+        if ctx.userdata.pending is not None and not ctx.userdata.pending.expired():
+            raise ToolError("An action is still waiting for the caller's answer. Do not hang up.")
+        if not said_goodbye(last_caller_words(ctx)):
+            raise ToolError("The caller has not said goodbye. Ask if there is anything else.")
+        hang_up(ctx.session)
+        raise StopResponse()
 
     @function_tool
     async def discard_pending(self, ctx: RunContext[CallState]) -> str:

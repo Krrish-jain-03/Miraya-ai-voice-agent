@@ -276,3 +276,12 @@ Template:
 - **Alternatives rejected:** A longer endpointing delay for everything (it adds latency to every turn to help one phase); `StopResponse` in the turn hook to hold partial digits (the held message may not enter the chat history, which the new doctor and phone checks rely on).
 - **Why:** The second live call gave two questions in one reply (heard as a question, a pause, then another), a phone number needing repeats, and short replies heard only in part. For the cut-off replies the cause isn't proven: false barge-in is the likely candidate, and the new `interrupted` field settles it on the next call.
 - **Measurable impact:** 6 new unit cases (48 pass in the two touched test files). Last call's E2E: 10 turns, median about 1.47 s, range 1.01 to 3.80 s. Not yet re-measured after these changes.
+
+## D-030: The agent hangs up by itself, guarded by code
+
+- **Date:** 2026-12-03
+- **Phase:** 5
+- **Decision:** A custom `end_call` tool. Code refuses unless (a) no action is waiting for the caller's answer and (b) the caller's last message is a goodbye or "nothing else" (a short regex list, or a bare "no"). It then speaks a fixed goodbye with interruptions off, and closes the session only when that speech is done. On session close the room is deleted so the caller is disconnected. Silence: after the 15 s away timeout the agent asks "Are you still there?" once, and hangs up on the second silence.
+- **Alternatives rejected:** The SDK's prebuilt `EndCallTool` (the model decides alone, and its goodbye is model-written, so it could be cut or skipped); hanging up on a timer only (cuts off a slow caller).
+- **Why:** A wrong hang-up is worse than a missing one, so the caller's own words must justify it, as with the doctor and phone checks.
+- **Measurable impact:** 11 new unit cases. Two new scenarios (50 total): "Goodbye" ends with the code-spoken goodbye, and "Okay, thanks." after a booking makes the model try `end_call`, the guard refuses, and it asks "anything else?". The tool schema grew to 3,239 chars (cap 3,300), about 60 more tokens per request.
