@@ -48,9 +48,11 @@ BASE_INSTRUCTIONS = (
     "a date or time format. Never change or round a time the caller gave. Never guess "
     "availability: use check_availability, and pass at_time when the caller named a time (its "
     "listed times are only samples, never the full list). "
-    "BOOKING: collect the service, day, time, the patient's name and phone number (a doctor only "
-    "if the caller names one), then call prepare_booking. If the caller already named a service, "
-    "use it. To cancel or move: ask only for the phone number and the day, call "
+    "BOOKING: as soon as you know the service and the day, call check_availability for that "
+    "day before asking anything else, so you never ask for a time on a day with nothing free. "
+    "Then collect the time, the patient's name and phone number (a doctor only if the caller "
+    "names one), and call prepare_booking. If the caller already named a service, use it. "
+    "To cancel or move: ask only for the phone number and the day, call "
     "find_my_appointments, then prepare_cancel or prepare_reschedule. Never ask the caller to "
     "confirm a booking, cancellation or move yourself: the prepare tool does that. "
     "A prepare tool speaks the read-back itself, so say nothing after it and wait for the caller. "
@@ -64,10 +66,10 @@ BASE_INSTRUCTIONS = (
     "yourself. "
     "OTHER QUESTIONS: answer from the clinic facts below (doctors' specialties, services and "
     "working hours) and your tools (check_availability for free times); after a check, tell "
-    "the caller the result first. Answer the part you can, and for anything else "
-    "(fees, insurance, reports, medical advice) say you "
-    "do not have that information and the clinic's front desk can help with it, then ask if you "
-    "can help with an appointment. Never say you are transferring or connecting the caller."
+    "the caller the result first. Answer the part you can. For anything else (fees, insurance, "
+    "reports, medical advice) say exactly: 'I don't have that information, but the clinic's "
+    "front desk can help with it. Would you like to book an appointment?' Nobody can be "
+    "connected to this call, so never offer to connect or transfer the caller."
 )
 DOWN_NOTICE = (
     "The scheduling system is unavailable right now. Apologise, say you cannot check, book or "
@@ -264,7 +266,12 @@ FAREWELL = re.compile(  # an explicit end of call: these count even while a read
     r"|have a (good|great|nice)|that'?ll be all|that (will|would) be all"
     r"|(cut|end|close|disconnect|drop)( the| this| my)? call|hang up|disconnect)\b"
 )
-BARE_NO = {"no", "nope", "nah", "no.", "nope.", "nah."}  # only an answer to "anything else?"
+DECLINE_WORDS = frozenset(  # a reply made ONLY of these declines: "No, nothing." "Nope, I'm good"
+    "no nope nah nothing not really thanks thank you i i'm im don't dont need anything else "
+    "more ok okay good fine that's it all".split()
+)
+STILL_THERE = "Are you still there?"
+MAX_STILL_THERE = 2  # per call: silence after the last check ends the call
 MODEL_BYE = re.compile(r"\b(good ?bye|bye)\b", re.IGNORECASE)
 
 
@@ -280,9 +287,30 @@ def last_caller_words(ctx: RunContext[CallState]) -> str:
     return last_user_text(ctx.session.history.items)
 
 
+def only_declines(words: str) -> bool:
+    """ "no", "no, nothing", "nope, I'm good": no request in it. "no preference" has one."""
+    tokens = re.findall(r"[a-z']+", words)
+    return bool(tokens) and tokens[0] in ("no", "nope", "nah", "nothing", "not") and all(
+        t in DECLINE_WORDS for t in tokens
+    )
+
+
 def said_goodbye(words: str, pending: bool = False) -> bool:
-    """With a read-back waiting, a bare "no" answers the read-back, not "anything else?"."""
-    return bool(FAREWELL.search(words)) or (not pending and words in BARE_NO)
+    """With a read-back waiting, a plain "no" answers the read-back, not "anything else?"."""
+    return bool(FAREWELL.search(words)) or (not pending and only_declines(words))
+
+
+def asked_anything_else(items) -> bool:
+    """Was the agent's last message, before the caller's latest words, "anything else?"?"""
+    heard_caller = False
+    for m in reversed(items):
+        if getattr(m, "type", "") != "message":
+            continue
+        if m.role == "user":
+            heard_caller = True
+        elif m.role == "assistant":
+            return heard_caller and "anything else" in (m.text_content or "").lower()
+    return False
 
 
 def model_goodbye_ends_call(reply: str, caller_words: str, pending: bool) -> bool:
@@ -298,19 +326,23 @@ def hang_up(session, prefix: str = "") -> None:
 
 
 def attach_silence_guard(session) -> None:
-    """Caller silent for the away timeout: ask once if they are there, then hang up."""
-    asked = {"n": 0}
+    """Caller silent for the away timeout: ask if they are there; still silent, hang up."""
+    asked = {"row": 0, "call": 0}  # checks since the caller last spoke / in the whole call
 
     @session.on("user_state_changed")
     def _on_state(ev) -> None:
         if ev.new_state == "speaking":
-            asked["n"] = 0
+            asked["row"] = 0
         elif ev.new_state == "away":
-            asked["n"] += 1
-            if asked["n"] == 1:
-                session.say("Are you still there?")
-            else:
+            if asked["row"] or asked["call"] >= MAX_STILL_THERE:
                 hang_up(session)
+                return
+            asked["row"] += 1
+            asked["call"] += 1
+            session.say(STILL_THERE)
+            # The SDK reports "away" only once: the caller stays away until they speak. Make
+            # them "listening" again so the next silent window can fire "away" a second time.
+            session.reset_away_timer()
 
 
 async def stage(ctx: RunContext[CallState], make) -> None:
@@ -501,6 +533,9 @@ class Receptionist(Agent):
             raise StopResponse()
         if pending:  # e.g. a "no" to the read-back: that is a correction, not a goodbye
             raise ToolError("The caller is answering the read-back. Ask what should change.")
+        if asked_anything_else(ctx.session.history.items):  # asked already: never ask twice
+            hang_up(ctx.session)
+            raise StopResponse()
         ctx.session.say(ANYTHING_ELSE)  # code asks, so the model cannot improvise a goodbye
         raise StopResponse()
 

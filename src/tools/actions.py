@@ -103,23 +103,35 @@ async def _require_free(db, clinic, service, doctor, day, start, now) -> None:
         raise ValueError(f"{doctor} is not free for {service} at {say_time(start)}. {alternatives}")
 
 
+async def _only_doctor_free(db, clinic, svc, day, start, at_time, now) -> str:
+    """The one doctor who offers `svc` AND is free at `start`; otherwise ask the caller.
+    Asking "Dr. Sharma or Dr. Nair?" for 9 AM is wrong when Dr. Nair works evenings only."""
+    options = clinic.offers.get(svc, ())
+    if len(options) > 1:
+        free = await find_free_slots(db, clinic.services[svc][0], day, earliest=now)
+        at_start = {s.practitioner_name for s in free if s.start == start}
+        options = [o for o in options if o in at_start]
+        if not options:  # nobody free then: the caller hears the nearest free times instead
+            raise ValueError(await availability_text(db, clinic, svc, day, None, now, at_time))
+    if len(options) != 1:
+        names = ", ".join(options) or "nobody"
+        raise ValueError(f"Which doctor? At {say_time(start)}, {svc} is free with: {names}.")
+    return options[0]
+
+
 async def prepare_booking(
     db, clinic: Clinic, service, doctor, day: date, at_time, patient_name, phone, now=None
 ) -> PendingAction:
     svc = resolve(clinic.services, service, "service")
+    tz = ZoneInfo(clinic.timezone)
+    start = datetime.combine(day, parse_time(at_time), tzinfo=tz)
     if doctor:
         doc = resolve(clinic.doctors, doctor, "doctor")
     else:  # the caller did not name one: pick it only if the choice is unambiguous
-        options = clinic.offers.get(svc, ())
-        if len(options) != 1:
-            names = ", ".join(options) or "nobody"
-            raise ValueError(f"Which doctor? {svc} is offered by: {names}.")
-        doc = options[0]
+        doc = await _only_doctor_free(db, clinic, svc, day, start, at_time, now)
     phone, name = good_phone(phone), patient_name.strip()
     if not name:
         raise ValueError("The patient's name is needed. Ask for it.")
-    tz = ZoneInfo(clinic.timezone)
-    start = datetime.combine(day, parse_time(at_time), tzinfo=tz)
     await _require_free(db, clinic, svc, doc, day, start, now)
     readback = (
         f"{svc} with {doc} on {say_date(day)} at {say_time(start)} for {name}, "

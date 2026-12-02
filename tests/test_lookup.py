@@ -18,7 +18,7 @@ from tools.lookup import (
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
-MONDAY, SUNDAY = date(2031, 1, 6), date(2031, 1, 5)
+MONDAY, SUNDAY, SATURDAY = date(2031, 1, 6), date(2031, 1, 5), date(2031, 1, 4)
 SHARMA, CONSULT = "Dr. Anita Sharma", "General Consultation"
 
 
@@ -112,8 +112,18 @@ def test_availability_can_be_limited_to_one_doctor(db):
     assert "Dr. Rohan Mehta" in text and "Sharma" not in text and "Nair" not in text
 
 
+def test_a_doctor_off_that_day_comes_with_the_others_free_that_day(db):
+    text = run(db, lambda c, k: availability_text(c, k, "blood test", SATURDAY, "nair"))
+    assert text.startswith("Dr. Priya Nair has no free Blood Test times on Saturday 4 January.")
+    assert "Other doctors are free that day, for example: Dr. Anita Sharma at 8:00 AM" in text
+    assert "The next day with free times is Monday 6 January" in text  # Nair: no Sundays
+
+
 def test_availability_when_nothing_is_free_or_input_is_unusable(db):
-    assert "No free" in run(db, lambda c, k: availability_text(c, k, CONSULT, SUNDAY))
+    closed = run(db, lambda c, k: availability_text(c, k, CONSULT, SUNDAY))
+    assert closed.startswith("No free General Consultation times on Sunday 5 January.")
+    assert "do not ask for a time on Sunday 5 January" in closed
+    assert "The next day with free times is Monday 6 January" in closed  # Sunday is closed
     with pytest.raises(ValueError, match="Valid services"):
         run(db, lambda c, k: availability_text(c, k, "massage", MONDAY))
     now = datetime(2031, 1, 10, tzinfo=IST)

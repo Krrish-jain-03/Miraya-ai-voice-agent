@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 from dbutil import FakePool, seeded_schema
@@ -267,7 +267,27 @@ def test_the_doctor_is_chosen_when_only_one_offers_the_service(db):
     assert "Ultrasound with Dr. Rohan Mehta" in p.readback
 
 
-def test_the_caller_is_asked_which_doctor_when_several_offer_the_service(db):
-    with pytest.raises(ValueError, match="Which doctor.*Dr. Anita Sharma.*Dr. Priya Nair"):
+def test_the_only_doctor_free_at_that_time_is_chosen_without_asking(db):
+    p = run(db, lambda p, c: prepare_booking(p, c, "blood test", None, d(21), "10:00",
+                                             "Asha Rao", ASHA))  # fmt: skip
+    assert "Blood Test with Dr. Anita Sharma" in p.readback  # Dr. Nair works evenings only
+
+
+def test_the_caller_is_asked_which_doctor_when_several_are_free_at_that_time(db, monkeypatch):
+    from tools import actions
+    from tools.booking import Slot
+
+    async def both_free(db, service_id, day, practitioner_id=None, earliest=None, **kw):
+        at = datetime(2031, 1, 14, 3, 30, tzinfo=UTC)  # 9:00 AM in clinic time
+        return [Slot(1, "Dr. Anita Sharma", at, at), Slot(3, "Dr. Priya Nair", at, at)]
+
+    monkeypatch.setattr(actions, "find_free_slots", both_free)  # seed shifts never overlap
+    with pytest.raises(ValueError, match="Which doctor.*Dr. Anita Sharma, Dr. Priya Nair"):
         run(db, lambda p, c: prepare_booking(p, c, "consultation", None, d(14), "09:00",
+                                             "Asha Rao", ASHA))  # fmt: skip
+
+
+def test_nobody_free_at_that_time_hears_the_nearest_free_times(db):
+    with pytest.raises(ValueError, match="at 7:30 AM .* is not free. Nearest free times"):
+        run(db, lambda p, c: prepare_booking(p, c, "consultation", None, d(14), "07:30",
                                              "Asha Rao", ASHA))  # fmt: skip

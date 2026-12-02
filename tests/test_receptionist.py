@@ -63,12 +63,15 @@ HEARD = "sharma mehta nair 98765 43210 9876500004 9876500001 9123456780"  # what
 class StubSession:
     def __init__(self, speech_done=True, interrupted=False, heard=HEARD):
         self.said, self.speech_done, self.interrupted = [], speech_done, interrupted
-        self.shut_down, self.handlers = False, {}
+        self.shut_down, self.handlers, self.away_resets = False, {}, 0
         message = SimpleNamespace(type="message", role="user", text_content=heard)
         self.history = SimpleNamespace(items=[message])
 
     def shutdown(self):
         self.shut_down = True
+
+    def reset_away_timer(self):
+        self.away_resets += 1
 
     def on(self, event):
         def register(fn):
@@ -472,16 +475,19 @@ def test_a_doctor_the_caller_never_named_is_not_used_and_a_phone_they_never_said
         session = StubSession(heard="a consultation, 98765 43210")
         agent, ctx, pool = await scenario(db, session=session)
         try:
-            # the model guesses "sharma"; the caller never said it, so code asks which doctor
-            with pytest.raises(ToolError, match="Which doctor"):
-                await call(agent, "prepare_booking", ctx, **BOOKING)
             with pytest.raises(ToolError, match="not what the caller said"):
                 await call(agent, "prepare_booking", ctx, **BOOKING | {"phone": "98765 43211"})
+            assert ctx.session.said == []  # nothing was read back
+            # the model guesses "sharma" for 5 PM; the caller never said it, so the guess is
+            # dropped and code picks the one doctor free then (Sharma works mornings only)
+            with pytest.raises(StopResponse):
+                await call(agent, "prepare_booking", ctx, **BOOKING | {"at_time": "17:00"})
             return ctx
         finally:
             await pool.close()
 
-    assert asyncio.run(go()).session.said == []  # nothing was read back
+    said = asyncio.run(go()).session.said
+    assert len(said) == 1 and "Dr. Priya Nair" in said[0][0] and "Sharma" not in said[0][0]
 
 
 def test_spelled_out_digits_count_as_heard():
@@ -519,15 +525,20 @@ def test_double_and_triple_digits_spoken_by_the_caller_count():
     assert digits_said("nine double eight triple five 1 2 3") == "9885551"+"23"
 
 
-def hang_up_ctx(heard, pending=None):
+def hang_up_ctx(heard, pending=None, agent_said=None):
     state = SimpleNamespace(pending=pending)
-    return StubCtx(state, session=StubSession(heard=heard))
+    ctx = StubCtx(state, session=StubSession(heard=heard))
+    if agent_said is not None:  # what the agent said just before the caller's words
+        said = SimpleNamespace(type="message", role="assistant", text_content=agent_said)
+        ctx.session.history.items.insert(0, said)
+    return ctx
 
 
 @pytest.mark.parametrize(
     "words",
-    ["No, that's all, thanks", "Bye!", "nothing else", "No.", "Okay, I'm all set", "no thank you"],
-)
+    ["No, that's all, thanks", "Bye!", "nothing else", "No.", "Okay, I'm all set", "no thank you",
+     "No, nothing.", "Nothing.", "No, I don't need anything.", "Nope, I'm good", "not really"],
+)  # fmt: skip
 def test_a_goodbye_hangs_up_after_the_spoken_goodbye(words):
     ctx = hang_up_ctx(words)
     with pytest.raises(StopResponse):
@@ -552,6 +563,32 @@ def test_asking_to_end_the_call_hangs_up(words):
 def test_a_mid_conversation_remark_gets_a_code_spoken_question_not_a_hang_up(words):
     ctx = hang_up_ctx(words)
     with pytest.raises(StopResponse):  # the model cannot add an improvised "Goodbye!"
+        asyncio.run(call(Receptionist("x"), "end_call", ctx))
+    assert not ctx.session.shut_down
+    assert ctx.session.said == [("Is there anything else I can help you with?", True)]
+
+
+@pytest.mark.parametrize("words", ["No preference.", "no, tuesday instead", "not sure yet"])
+def test_a_no_with_a_request_in_it_is_not_a_goodbye(words):
+    from receptionist import said_goodbye
+
+    assert not said_goodbye(words.lower())
+
+
+@pytest.mark.parametrize(
+    "asked", ["Is there anything else I can help you with?", "Anything else today?"]
+)
+def test_end_call_after_anything_else_was_asked_hangs_up_instead_of_asking_again(asked):
+    ctx = hang_up_ctx("hmm okay", agent_said=asked)  # words the regex cannot read as goodbye
+    with pytest.raises(StopResponse):
+        asyncio.run(call(Receptionist("x"), "end_call", ctx))
+    assert ctx.session.shut_down  # live call 5: it asked "anything else?" seven times
+    assert ctx.session.said == [("Thank you for calling. Take care, goodbye!", False)]
+
+
+def test_end_call_after_another_question_still_asks_anything_else_first():
+    ctx = hang_up_ctx("okay", agent_said="Would you like to book an appointment?")
+    with pytest.raises(StopResponse):
         asyncio.run(call(Receptionist("x"), "end_call", ctx))
     assert not ctx.session.shut_down
     assert ctx.session.said == [("Is there anything else I can help you with?", True)]
@@ -605,8 +642,24 @@ def test_silence_asks_once_then_hangs_up_and_speech_resets_it():
     away, speaking = SimpleNamespace(new_state="away"), SimpleNamespace(new_state="speaking")
     state(away)
     assert [t for t, _ in s.said] == ["Are you still there?"] and not s.shut_down
+    assert s.away_resets == 1  # "away" fires once; without this, silence never ends the call
     state(speaking)  # the caller came back
     state(away)
     assert [t for t, _ in s.said][-1] == "Are you still there?" and not s.shut_down
     state(away)  # silent again with no answer in between
     assert s.said[-1][0].startswith("Thank you for calling") and s.shut_down
+
+
+def test_silence_checks_are_capped_per_call():
+    from receptionist import attach_silence_guard
+
+    s = StubSession()
+    attach_silence_guard(s)
+    state = s.handlers["user_state_changed"]
+    away, speaking = SimpleNamespace(new_state="away"), SimpleNamespace(new_state="speaking")
+    for _ in range(2):  # noise or a one-word reply each time, then silence again
+        state(away)
+        state(speaking)
+    assert [t for t, _ in s.said].count("Are you still there?") == 2 and not s.shut_down
+    state(away)  # a third silence never loops: the call ends
+    assert s.shut_down

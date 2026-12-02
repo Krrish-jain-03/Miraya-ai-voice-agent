@@ -11,6 +11,7 @@ import asyncpg
 from tools.booking import DB_TIMEOUT_S, find_appointments, find_free_slots
 
 MAX_OFFERED = 5  # offering a long list by voice is unusable and burns Groq tokens
+NEXT_FREE_SEARCH_DAYS = 7  # a closed or full day: look this far ahead for the next free day
 
 
 @dataclass(frozen=True)
@@ -176,8 +177,8 @@ async def availability_text(
     if day < now.astimezone(tz).date():
         raise ValueError("That date has already passed.")
     slots = await find_free_slots(db, clinic.services[svc][0], day, pid, earliest=now)
-    if not slots:
-        return f"No free {svc} times on {say_date(day)}."
+    if not slots:  # never leave the model asking for a time on a day nobody can see them
+        return await nothing_free_text(db, clinic, svc, day, doctor, pid, now, tz)
     if at_time:  # answer for THIS time: samples alone make a free time look taken
         want = datetime.combine(day, parse_time(at_time), tzinfo=tz)
         who = sorted({s.practitioner_name for s in slots if s.start == want})
@@ -189,9 +190,36 @@ async def availability_text(
             f"{s.practitioner_name} at {say_time(s.start.astimezone(tz))}" for s in near
         )
         return f"{svc} at {when} is not free. Nearest free times: {times}."
-    picks = slots[:: max(1, len(slots) // MAX_OFFERED)][:MAX_OFFERED]  # spread across the day
-    times = "; ".join(f"{s.practitioner_name} at {say_time(s.start.astimezone(tz))}" for s in picks)
-    return f"Free {svc} times on {say_date(day)}, for example: {times}."
+    return f"Free {svc} times on {say_date(day)}, for example: {samples(slots, tz)}."
+
+
+async def nothing_free_text(db, clinic, svc, day, doctor, pid, now, tz) -> str:
+    """The asked day has no free time: say what IS free, so the model offers it instead of
+    asking for a time on that day. Other doctors that same day first (the caller keeps their
+    day), then the next day with free times (a closed Sunday, a fully booked day)."""
+    sid, when = clinic.services[svc][0], say_date(day)
+    who = resolve(clinic.doctors, doctor, "doctor") if pid else None
+    if who:
+        parts = [f"{who} has no free {svc} times on {when}."]
+    else:
+        parts = [f"No free {svc} times on {when}."]
+    if pid and (others := await find_free_slots(db, sid, day, None, earliest=now)):
+        parts.append(f"Other doctors are free that day, for example: {samples(others, tz)}.")
+    for ahead in range(1, NEXT_FREE_SEARCH_DAYS + 1):
+        nxt = day + timedelta(ahead)
+        if more := await find_free_slots(db, sid, nxt, pid, earliest=now):
+            parts.append(f"The next day with free times is {say_date(nxt)}, for example: "
+                         f"{samples(more, tz)}.")
+            break
+    else:
+        parts.append(f"Nothing is free in the {NEXT_FREE_SEARCH_DAYS} days after it either.")
+    return " ".join(parts) + f" Offer these; do not ask for a time on {when} unless offered."
+
+
+def samples(slots, tz) -> str:
+    """At most MAX_OFFERED free times, spread across the day, as spoken words."""
+    picks = slots[:: max(1, len(slots) // MAX_OFFERED)][:MAX_OFFERED]
+    return "; ".join(f"{s.practitioner_name} at {say_time(s.start.astimezone(tz))}" for s in picks)
 
 
 async def appointments_text(db, clinic, phone, day) -> str:

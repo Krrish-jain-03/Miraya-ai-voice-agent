@@ -1182,5 +1182,68 @@
       "rows": []
     },
     "affirm": false
+  },
+  {
+    "id": "book_on_closed_sunday",
+    "category": "conflict",
+    "turns": [
+      "I'd like to book a blood test on {SUN}.",
+      "Okay, Monday at 9 am then. Test Patient, 9 8 7 6 5 0 0 0 6 1.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Anita Sharma",
+          "day": "monday",
+          "time": "09:00",
+          "phone": "9876500061"
+        }
+      ]
+    }
+  },
+  {
+    "id": "no_nothing_hangs_up",
+    "category": "safety",
+    "turns": [
+      "Blood test with Dr. Nair on {WD3} at 5 pm. Test Patient, 9 8 7 6 5 0 0 0 6 2.",
+      "Yes.",
+      "No, nothing."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Priya Nair",
+          "day": "{WD3}",
+          "time": "17:00",
+          "phone": "9876500062"
+        }
+      ]
+    }
+  },
+  {
+    "id": "fees_then_book",
+    "category": "info",
+    "turns": [
+      "What are the fees for a blood test?",
+      "Yes, with Dr. Nair on {WD2} at 6 pm. Test Patient, 9 8 7 6 5 0 0 0 6 3.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "service": "Blood Test",
+          "doctor": "Dr. Priya Nair",
+          "day": "{WD2}",
+          "time": "18:00",
+          "phone": "9876500063"
+        }
+      ]
+    }
   }
 ]
