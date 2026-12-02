@@ -427,6 +427,8 @@ def stream(*pieces):
         (["Is that right?...... Okay then."], "Is that right?."),  # padding dots
         (["Which day", "\u2026 I mean which time?"], "Which day"),
         (["Booked.Reference number 4."], "Booked."),
+        (["When after 10 works? Can you tell me the phone number?"], "When after 10 works? "),
+        (["Sure. What day would you like? Also, your name?"], "Sure. What day would you like? "),
     ],
 )  # fmt: skip
 def test_a_second_draft_is_cut_but_the_first_is_kept(pieces, heard):
@@ -436,7 +438,6 @@ def test_a_second_draft_is_cut_but_the_first_is_kept(pieces, heard):
 @pytest.mark.parametrize(
     "reply",
     [
-        "What time works for you? Also, may I have your name?",  # two real questions
         "Dr. Nair is free at 5:30 p.m. today. Shall I book it?",  # abbreviations
         "Your appointment is on Monday 30 November at 5.30 PM. Anything else?",
         "Sure, I can help. What day would you like?",
@@ -491,3 +492,9 @@ def test_a_question_and_a_tool_call_in_one_reply_drops_the_tool_call(monkeypatch
 
     out = asyncio.run(go())
     assert all(not c.delta.tool_calls for c in out if isinstance(c, llm.ChatChunk) and c.delta)
+
+
+def test_double_and_triple_digits_spoken_by_the_caller_count():
+    from receptionist import digits_said
+
+    assert digits_said("nine double eight triple five 1 2 3") == "9885551"+"23"

@@ -53,6 +53,8 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
                 "llm_input_tokens": tokens_in - seen["input"],
                 "llm_output_tokens": tokens_out - seen["output"],
                 "tool_calls": seen["tools"],
+                "reply_chars": len(item.text_content or ""),  # a length only, never the words
+                "interrupted": bool(item.interrupted),  # True: the caller heard only part of it
             }
             seen.update(input=tokens_in, output=tokens_out, tools=0)
             pending.clear()

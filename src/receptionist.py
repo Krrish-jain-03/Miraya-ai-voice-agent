@@ -39,7 +39,9 @@ FILLER_DELAY_S = 0.4  # speak a filler only if a database step is still running 
 BASE_INSTRUCTIONS = (
     "You are a friendly receptionist for a medical clinic, on a phone call. Say one or two short "
     "sentences per turn in plain spoken English: no lists, markdown or emojis. Ask only for what "
-    "is still missing. "
+    "is still missing, and ask only ONE question per turn, then stop and wait. "
+    "A phone number may arrive in pieces: if you have fewer than 10 digits in total, say only "
+    "'Go ahead.' and join the pieces. "
     "TOOLS: when you call a tool, write no words in that reply; speak only after the result. "
     "Never call a tool until you have every value it needs: ask for the missing ones first. Pass "
     "days and times exactly as the caller said them (monday, the 15th, 5:30 pm) and never ask for "
@@ -115,6 +117,9 @@ class DraftCutter:
             if ch.isspace() and self._ends_sentence():
                 out.append(self._held + ch)  # a real sentence break: release the sentence
                 self._held = ""
+                if self._prev == "?":  # one question per turn: the caller answers it first
+                    self.cut = True
+                    break
             else:
                 self._held += ch
             self._prev = ch
@@ -206,6 +211,10 @@ def caller_said(ctx: RunContext[CallState]) -> str:
 
 def digits_said(said: str) -> str:
     """The digits in the caller's words, also when STT wrote them out ("nine eight ...")."""
+    def repeat(m: re.Match) -> str:  # "double five" -> "five five"
+        return " ".join([m.group(2)] * (3 if m.group(1) == "triple" else 2))
+
+    said = re.sub(r"\b(double|triple)\s+(\w+)", repeat, said)
     words = re.sub(r"[a-z]+", lambda w: WORD_DIGITS.get(w.group(), " "), said)
     return re.sub(r"\D", "", words)
 

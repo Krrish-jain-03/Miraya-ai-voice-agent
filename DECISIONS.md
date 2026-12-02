@@ -267,3 +267,12 @@ Template:
 - **Alternatives rejected:** More prompt wording (the model already had "never call a tool until you have every value" and still guessed); checking only the final read-back (it comes after the wrong choice has been made for the caller).
 - **Why:** In the live call, the agent asked "Dr. Sharma or Dr. Nair?" and about half a second later called `prepare_booking` with Sharma, answering its own question. Code can check that a value appears in the transcript. The model can't be forced to.
 - **Measurable impact:** 3 new unit tests (42 in test_receptionist.py). The scenario check on 7 affected scenarios could not run because the Groq daily limit on gpt-oss-120b is used up.
+
+## D-029: One question per reply; interruption needs 2 words; digit pieces; richer call log
+
+- **Date:** 2026-12-03
+- **Phase:** 5 (second live call)
+- **Decision:** (1) `DraftCutter` stops a reply after its first complete question. The prompt says one question per turn. (2) The prompt tells the model that a phone number may arrive in pieces: with fewer than 10 digits it says only "Go ahead." (3) `digits_said` understands "double five" and "triple nine". (4) Interruption now needs 0.7 s of sound and at least 2 transcribed words (was 0.5 s, no word minimum). (5) `logs/metrics.jsonl` rows gain `reply_chars` and `interrupted` (numbers only).
+- **Alternatives rejected:** A longer endpointing delay for everything (it adds latency to every turn to help one phase); `StopResponse` in the turn hook to hold partial digits (the held message may not enter the chat history, which the new doctor and phone checks rely on).
+- **Why:** The second live call gave two questions in one reply (heard as a question, a pause, then another), a phone number needing repeats, and short replies heard only in part. For the cut-off replies the cause isn't proven: false barge-in is the likely candidate, and the new `interrupted` field settles it on the next call.
+- **Measurable impact:** 6 new unit cases (48 pass in the two touched test files). Last call's E2E: 10 turns, median about 1.47 s, range 1.01 to 3.80 s. Not yet re-measured after these changes.

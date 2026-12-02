@@ -56,7 +56,7 @@ def test_one_line_per_turn_numbers_only(tmp_path):
     assert rec["transcription_delay"] == 0.123 and rec["e2e_latency"] == 0.9
     assert set(rec) == {"ts", "transcription_delay", "end_of_turn_delay", "llm_node_ttft",
                         "tts_node_ttfb", "e2e_latency", "llm_input_tokens", "llm_output_tokens",
-                        "tool_calls"}  # fmt: skip
+                        "tool_calls", "reply_chars", "interrupted"}  # fmt: skip
 
 
 def test_pending_cleared_between_turns(tmp_path):

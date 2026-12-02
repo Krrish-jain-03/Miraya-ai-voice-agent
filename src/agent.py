@@ -32,7 +32,9 @@ async def entrypoint(ctx: JobContext) -> None:
         vad=silero.VAD.load(),
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(version="v1-mini"),  # local CPU, free
-            interruption={"enabled": True, "mode": "vad"},  # barge-in via VAD, no cloud quota
+            # barge-in via VAD (no cloud quota); a coughed "uh" or a breath must not cut the
+            # agent off, so an interruption needs 0.7 s of sound AND at least 2 transcribed words
+            interruption={"enabled": True, "mode": "vad", "min_duration": 0.7, "min_words": 2},
         ),
     )
     attach_metrics_logger(session)
