@@ -59,8 +59,15 @@ BASE_INSTRUCTIONS = (
     "confirm_pending. If they say no or never mind, call discard_pending. "
     "Say booked, cancelled or moved only after confirm_pending reports Confirmed; if it reports "
     "a problem, tell the caller exactly that. Never read an id aloud; you may say the reference "
-    "number after a confirmed change. When the caller says they need nothing else or says "
-    "goodbye, call end_call and write no words."
+    "number after a confirmed change. When the caller says they need nothing else, says "
+    "goodbye or asks you to end the call, call end_call and write no words; never say goodbye "
+    "yourself. "
+    "OTHER QUESTIONS: answer from the clinic facts below (doctors' specialties, services and "
+    "working hours) and your tools (check_availability for free times); after a check, tell "
+    "the caller the result first. Answer the part you can, and for anything else "
+    "(fees, insurance, reports, medical advice) say you "
+    "do not have that information and the clinic's front desk can help with it, then ask if you "
+    "can help with an appointment. Never say you are transferring or connecting the caller."
 )
 DOWN_NOTICE = (
     "The scheduling system is unavailable right now. Apologise, say you cannot check, book or "
@@ -89,6 +96,7 @@ class DraftCutter:
         self._prev = ""
         self._word = 0  # letters in the current word
         self._before_dot = 0  # letters in the word before the last ".": tells "p.m." from "Booked."
+        self._digit_dot = False  # the last "." came right after a digit ("Reference number 1.")
         self._held = ""  # the sentence still being written: spoken only once it is complete
         self._said = False  # has any complete sentence gone out yet?
 
@@ -102,18 +110,21 @@ class DraftCutter:
         for ch in text:
             if self.cut:
                 break
-            if (self._ends_sentence() and (ch.isalpha() or ch == "(")) or ch == "…" or (
+            # "number 1.Need to end?": a number ends the sentence and a capital starts a draft
+            after_number = self._prev == "." and self._digit_dot and ch.isupper()
+            complete = self._ends_sentence() or after_number
+            if (complete and (ch.isalpha() or ch == "(")) or ch == "…" or (
                 self._prev == "." and ch == "."
             ):
                 self.cut = True
-                if self._ends_sentence():
+                if complete:
                     out.append(self._held)  # the first draft was complete: keep it
                 elif not self._said and not out:
                     out.append(self._held)  # nothing else to say: a fragment beats silence
                 self._held = ""
                 break
             if ch == ".":
-                self._before_dot = self._word
+                self._before_dot, self._digit_dot = self._word, self._prev.isdigit()
             self._word = self._word + 1 if ch.isalpha() else 0
             if ch.isspace() and self._ends_sentence():
                 out.append(self._held + ch)  # a real sentence break: release the sentence
@@ -163,7 +174,12 @@ async def open_call() -> tuple[asyncpg.Pool, Clinic]:
 def prompt_block(clinic: Clinic, today: date) -> str:
     """Clinic facts and today's date. Resolving 'monday' or 'the 15th' is done by code, not here."""
     services = "; ".join(f"{n} ({m} min)" for n, (_, m) in clinic.services.items())
-    doctors = "; ".join(f"{n}, {s}" for n, (_, s) in clinic.doctors.items())
+    offered = {d: [svc for svc, ds in clinic.offers.items() if d in ds] for d in clinic.doctors}
+    doctors = "; ".join(
+        f"{n} ({s}): offers {', '.join(offered[n]) or 'no services'}"
+        + (f"; works {clinic.hours[n]}" if n in clinic.hours else "")
+        for n, (_, s) in clinic.doctors.items()
+    )
     return (f"Clinic: {clinic.name}. Services: {services}. Doctors: {doctors}. "
             f"Today is {say_date(today)} {today.year}.")  # fmt: skip
 
@@ -240,28 +256,43 @@ def heard_doctor(ctx: RunContext[CallState], doctor: str | None) -> str | None:
 
 
 GOODBYE = "Thank you for calling. Take care, goodbye!"
-FAREWELL = re.compile(
-    r"\b(bye|good ?bye|that'?s (all|it|everything)|that is (all|it)|nothing else|no,? thanks?"
-    r"|no,? thank you|i'?m (good|done|all set)|all set|see you|have a (good|great|nice))\b"
+ANYTHING_ELSE = "Is there anything else I can help you with?"
+NOTHING_SAVED = "Nothing has been booked or changed. "
+FAREWELL = re.compile(  # an explicit end of call: these count even while a read-back waits
+    r"\b(bye|good ?bye|that'?s (all|it|everything)|that is (all|it)|nothing (else|more)"
+    r"|no,? thanks?|no,? thank you|i'?m (good|done|fine|all set)|all set|see you"
+    r"|have a (good|great|nice)|that'?ll be all|that (will|would) be all"
+    r"|(cut|end|close|disconnect|drop)( the| this| my)? call|hang up|disconnect)\b"
 )
-BARE_NO = {"no", "nope", "nah", "no.", "nope.", "nah."}
+BARE_NO = {"no", "nope", "nah", "no.", "nope.", "nah."}  # only an answer to "anything else?"
+MODEL_BYE = re.compile(r"\b(good ?bye|bye)\b", re.IGNORECASE)
 
 
-def last_caller_words(ctx: RunContext[CallState]) -> str:
-    """The caller's most recent message, lower-cased ("" if they have said nothing)."""
-    for m in reversed(ctx.session.history.items):
+def last_user_text(items) -> str:
+    """The caller's most recent message in a chat history, lower-cased ("" if none)."""
+    for m in reversed(items):
         if getattr(m, "type", "") == "message" and m.role == "user":
             return (m.text_content or "").lower().strip()
     return ""
 
 
-def said_goodbye(words: str) -> bool:
-    return bool(FAREWELL.search(words)) or words in BARE_NO
+def last_caller_words(ctx: RunContext[CallState]) -> str:
+    return last_user_text(ctx.session.history.items)
 
 
-def hang_up(session) -> None:
+def said_goodbye(words: str, pending: bool = False) -> bool:
+    """With a read-back waiting, a bare "no" answers the read-back, not "anything else?"."""
+    return bool(FAREWELL.search(words)) or (not pending and words in BARE_NO)
+
+
+def model_goodbye_ends_call(reply: str, caller_words: str, pending: bool) -> bool:
+    """The model said goodbye in its own words after a real farewell: end the call anyway."""
+    return bool(MODEL_BYE.search(reply)) and said_goodbye(caller_words, pending)
+
+
+def hang_up(session, prefix: str = "") -> None:
     """Say goodbye from code, then close the call only once the whole goodbye has played."""
-    session.say(GOODBYE, allow_interruptions=False).add_done_callback(
+    session.say(prefix + GOODBYE, allow_interruptions=False).add_done_callback(
         lambda _: session.shutdown()
     )
 
@@ -290,13 +321,12 @@ async def stage(ctx: RunContext[CallState], make) -> None:
     """
     ctx.userdata.pending = None  # a new request replaces the old one, even if this one fails
 
-    async def run(pool, clinic):
-        pending = await make(pool, clinic)
-        ctx.userdata.pending = pending
-        words = f"To confirm: {pending.readback}. Is that correct?"
-        pending.speech = ctx.session.say(words, allow_interruptions=False)
-
-    await guarded(ctx, run)
+    pending = await guarded(ctx, make)
+    # Spoken only after the filler context has closed, so a late "One moment while I check"
+    # can never play AFTER the question "Is that correct?".
+    ctx.userdata.pending = pending
+    words = f"To confirm: {pending.readback}. Is that correct?"
+    pending.speech = ctx.session.say(words, allow_interruptions=False)
     raise StopResponse()
 
 
@@ -306,14 +336,17 @@ class Receptionist(Agent):
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         cutter = DraftCutter()
-        last_id, asked = "", False
+        last_id, asked, spoken = "", False, []
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             if isinstance(chunk, llm.ChatChunk):
                 last_id = chunk.id
                 if chunk.delta and chunk.delta.content:
+                    # Judge the model's RAW words: the cutter holds back an unfinished sentence,
+                    # so a final "...free?" is not released until after any tool call chunk.
+                    asked = asked or "?" in chunk.delta.content
                     was_cut = cutter.cut
                     chunk.delta.content = cutter.feed(chunk.delta.content) or None
-                    asked = asked or "?" in (chunk.delta.content or "")
+                    spoken.append(chunk.delta.content or "")
                     if cutter.cut and not was_cut:
                         logger.info("run-on reply cut: the model started a second draft")
                 if asked and chunk.delta and chunk.delta.tool_calls:
@@ -323,7 +356,27 @@ class Receptionist(Agent):
                     logger.info("tool call dropped: the model asked a question and did not wait")
             yield chunk  # everything else passes through untouched
         if rest := cutter.flush():
+            spoken.append(rest)
             yield llm.ChatChunk(id=last_id, delta=llm.ChoiceDelta(role="assistant", content=rest))
+        self._hang_up_after_model_goodbye("".join(spoken), chat_ctx)
+
+    def _hang_up_after_model_goodbye(self, reply: str, chat_ctx) -> None:
+        """Safety net: the model said goodbye itself instead of calling end_call."""
+        if not reply or chat_ctx is None:
+            return
+        try:
+            session = self.session
+        except RuntimeError:  # not attached to a session (unit tests)
+            return
+        pending = session.userdata.pending is not None
+        if not model_goodbye_ends_call(reply, last_user_text(chat_ctx.items), pending):
+            return
+        logger.info("model said goodbye without end_call: closing after it is spoken")
+        speech = session.current_speech
+        if speech is None:
+            session.shutdown()
+        else:
+            speech.add_done_callback(lambda _: session.shutdown())
 
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings):
         async def cleaned():
@@ -438,12 +491,17 @@ class Receptionist(Agent):
 
     @function_tool
     async def end_call(self, ctx: RunContext[CallState]) -> None:
-        """Hang up. Only when the caller said goodbye or that they need nothing else."""
-        if ctx.userdata.pending is not None and not ctx.userdata.pending.expired():
-            raise ToolError("An action is still waiting for the caller's answer. Do not hang up.")
-        if not said_goodbye(last_caller_words(ctx)):
-            raise ToolError("The caller has not said goodbye. Ask if there is anything else.")
-        hang_up(ctx.session)
+        """Hang up when the caller says goodbye, needs nothing else or asks to end the call."""
+        state = ctx.userdata
+        pending = state.pending is not None and not state.pending.expired()
+        words = last_caller_words(ctx)
+        if said_goodbye(words, pending):
+            state.pending = None  # never written: the caller did not say yes to it
+            hang_up(ctx.session, NOTHING_SAVED if pending else "")
+            raise StopResponse()
+        if pending:  # e.g. a "no" to the read-back: that is a correction, not a goodbye
+            raise ToolError("The caller is answering the read-back. Ask what should change.")
+        ctx.session.say(ANYTHING_ELSE)  # code asks, so the model cannot improvise a goodbye
         raise StopResponse()
 
     @function_tool

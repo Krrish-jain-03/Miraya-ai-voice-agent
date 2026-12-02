@@ -165,3 +165,18 @@ def test_the_clinic_knows_which_doctors_offer_which_service(db):
     assert set(clinic.offers["General Consultation"]) == {
         "Dr. Anita Sharma", "Dr. Rohan Mehta", "Dr. Priya Nair"
     }
+
+
+def test_working_hours_are_put_in_words():
+    from datetime import time
+
+    from tools.lookup import weekly_hours
+
+    rows = [{"doctor": "Dr. A", "weekday": d, "start_time": time(8), "end_time": time(11)}
+            for d in range(6)] + [
+           {"doctor": "Dr. B", "weekday": d, "start_time": time(16), "end_time": time(19, 30)}
+            for d in (0, 2)]  # fmt: skip
+    assert weekly_hours(rows) == {
+        "Dr. A": "Monday to Saturday, 8:00 AM to 11:00 AM",
+        "Dr. B": "Monday, Wednesday, 4:00 PM to 7:30 PM",
+    }

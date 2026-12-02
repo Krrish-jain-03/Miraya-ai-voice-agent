@@ -1159,5 +1159,28 @@
         }
       ]
     }
+  },
+  {
+    "id": "fees_not_known",
+    "category": "info",
+    "turns": [
+      "What is the difference between Dr. Anita Sharma and Dr. Nair, and what are their fees?"
+    ],
+    "expect": {
+      "rows": []
+    },
+    "affirm": false
+  },
+  {
+    "id": "caller_asks_to_end_call",
+    "category": "info",
+    "turns": [
+      "What services do you offer?",
+      "Okay. Can you please cut the call now?"
+    ],
+    "expect": {
+      "rows": []
+    },
+    "affirm": false
   }
 ]

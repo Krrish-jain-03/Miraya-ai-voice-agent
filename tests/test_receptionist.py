@@ -35,6 +35,8 @@ CLINIC = Clinic(
     1, "Test Clinic", "Asia/Kolkata",
     {"Blood Test": (1, 15), "ECG": (2, 20)},
     {"Dr. A": (1, "General Physician")},
+    {"Blood Test": ("Dr. A",)},
+    {"Dr. A": "Monday to Saturday, 8:00 AM to 11:00 AM"},
 )  # fmt: skip
 TOOLS = {
     "check_availability", "find_my_appointments", "prepare_booking", "prepare_cancel",
@@ -107,7 +109,9 @@ def call(agent, name, ctx, **kwargs):
 def test_prompt_block_holds_clinic_data_and_todays_date_but_no_date_format_rules():
     text = prompt_block(CLINIC, date(2026, 11, 29))
     assert "Test Clinic" in text and "Blood Test (15 min)" in text and "ECG (20 min)" in text
-    assert "Dr. A, General Physician" in text and "Today is Sunday 29 November 2026." in text
+    assert "Dr. A (General Physician): offers Blood Test" in text
+    assert "works Monday to Saturday, 8:00 AM to 11:00 AM" in text
+    assert "Today is Sunday 29 November 2026." in text
     assert "YYYY" not in text and "YYYY" not in BASE_INSTRUCTIONS  # never ask callers for a format
     assert "as the caller said them" in BASE_INSTRUCTIONS
 
@@ -441,6 +445,7 @@ def stream(*pieces):
         (["Is that right?...... Okay then."], "Is that right?."),  # padding dots
         (["Which day", "\u2026 I mean which time?"], "Which day"),
         (["Booked.Reference number 4."], "Booked."),
+        (["Booked. Reference number 1.Need to end? "], "Booked. Reference number 1."),
         (["When after 10 works? Can you tell me the phone number?"], "When after 10 works? "),
         (["Sure. What day would you like? Also, your name?"], "Sure. What day would you like? "),
     ],
@@ -488,7 +493,7 @@ def test_spelled_out_digits_count_as_heard():
 def test_a_question_and_a_tool_call_in_one_reply_drops_the_tool_call(monkeypatch):
     tool_call = llm.FunctionToolCall(name="prepare_booking", arguments="{}", call_id="c1")
     chunks = [
-        llm.ChatChunk(id="1", delta=llm.ChoiceDelta(role="assistant", content="Sharma or Nair? ")),
+        llm.ChatChunk(id="1", delta=llm.ChoiceDelta(role="assistant", content="Sharma or Nair?")),
         llm.ChatChunk(id="1", delta=llm.ChoiceDelta(tool_calls=[tool_call])),
     ]
 
@@ -531,21 +536,64 @@ def test_a_goodbye_hangs_up_after_the_spoken_goodbye(words):
     assert ctx.session.shut_down  # only after the goodbye, which cannot be interrupted
 
 
-@pytest.mark.parametrize("words", ["Thanks", "okay", "what about Tuesday?", "yes", ""])
-def test_a_mid_conversation_remark_does_not_hang_up(words):
+@pytest.mark.parametrize(
+    "words",
+    ["can you please cut the call", "please hang up", "end the call", "that'll be all",
+     "No, I'm fine"],
+)
+def test_asking_to_end_the_call_hangs_up(words):
     ctx = hang_up_ctx(words)
-    with pytest.raises(ToolError, match="not said goodbye"):
+    with pytest.raises(StopResponse):
         asyncio.run(call(Receptionist("x"), "end_call", ctx))
-    assert not ctx.session.shut_down and ctx.session.said == []
+    assert ctx.session.shut_down
 
 
-def test_no_hang_up_while_a_read_back_awaits_the_answer():
-    from tools.actions import PendingAction
-
-    ctx = hang_up_ctx("no, that's all", pending=PendingAction("cancel", "x", "+919876543210"))
-    with pytest.raises(ToolError, match="still waiting"):
+@pytest.mark.parametrize("words", ["Thanks", "okay", "what about Tuesday?", "yes", ""])
+def test_a_mid_conversation_remark_gets_a_code_spoken_question_not_a_hang_up(words):
+    ctx = hang_up_ctx(words)
+    with pytest.raises(StopResponse):  # the model cannot add an improvised "Goodbye!"
         asyncio.run(call(Receptionist("x"), "end_call", ctx))
     assert not ctx.session.shut_down
+    assert ctx.session.said == [("Is there anything else I can help you with?", True)]
+
+
+def waiting():
+    from tools.actions import PendingAction
+
+    return PendingAction("cancel", "x", "+919876543210")
+
+
+def test_a_bare_no_to_a_read_back_is_a_correction_not_a_goodbye():
+    ctx = hang_up_ctx("no", pending=waiting())
+    with pytest.raises(ToolError, match="answering the read-back"):
+        asyncio.run(call(Receptionist("x"), "end_call", ctx))
+    assert not ctx.session.shut_down and ctx.userdata.pending is not None
+
+
+def test_a_goodbye_with_a_read_back_waiting_discards_it_and_says_so():
+    ctx = hang_up_ctx("no, that's all, bye", pending=waiting())
+    with pytest.raises(StopResponse):
+        asyncio.run(call(Receptionist("x"), "end_call", ctx))
+    assert ctx.session.said[0][0].startswith("Nothing has been booked or changed. Thank you")
+    assert ctx.session.shut_down and ctx.userdata.pending is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "caller", "pending", "ends"),
+    [
+        ("Goodbye! Have a nice day.", "no thanks", False, True),
+        ("Okay, bye!", "that's all", False, True),
+        ("Goodbye!", "no", True, False),  # a "no" to a waiting read-back is not a farewell
+        ("Goodbye!", "what about tuesday", False, False),  # the caller is not leaving
+        ("Is there anything else?", "no thanks", False, False),  # no goodbye in the reply
+    ],
+)  # fmt: skip
+def test_a_goodbye_the_model_says_itself_still_ends_the_call_only_after_a_farewell(
+    reply, caller, pending, ends
+):
+    from receptionist import model_goodbye_ends_call
+
+    assert model_goodbye_ends_call(reply, caller, pending) is ends
 
 
 def test_silence_asks_once_then_hangs_up_and_speech_resets_it():
