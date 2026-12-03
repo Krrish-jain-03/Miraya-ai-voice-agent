@@ -91,7 +91,7 @@ async def _lost_race(conn, clinic, e, key, day, start, doctor, now) -> BookResul
     row = await conn.fetchrow(BY_KEY_SQL, key, timeout=DB_TIMEOUT_S)
     if row and row["status"] == "booked":
         return BookResult("booked", row["id"], row["booking_code"], replayed=True)
-    if name == "appointments_patient_slot_uq":
+    if name == "uq_appointments_patient_slot":
         return BookResult(
             "unavailable", reason="patient_double_booked",
             detail="This patient already has an appointment at that time.",

@@ -128,7 +128,7 @@ def test_one_doctor_cannot_hold_a_slot_twice_but_a_cancelled_slot_is_free_again(
         first = await appt(c, "Joshi", MON, time(10, 0))
         other = await patient(c, "+919876500002")
         err = await refused(c, appt(c, "Joshi", MON, time(10, 0), pid=other))
-        assert err.constraint_name == "appointments_doctor_slot_uq"
+        assert err.constraint_name == "uq_appointments_doctor_slot"
         await c.execute("UPDATE appointments SET status = 'cancelled' WHERE id = $1", first)
         await appt(c, "Joshi", MON, time(10, 0), pid=await patient(c, "+919876500002"))
 
@@ -140,7 +140,7 @@ def test_one_patient_cannot_be_booked_with_two_doctors_at_the_same_time(db):
         me = await patient(c, "+919876500003", "Same Person")
         await appt(c, "Joshi", MON, time(12, 0), pid=me)
         err = await refused(c, appt(c, "Ananya", MON, time(12, 0), pid=me))
-        assert err.constraint_name == "appointments_patient_slot_uq"
+        assert err.constraint_name == "uq_appointments_patient_slot"
         await appt(c, "Ananya", MON, time(12, 15), pid=me)  # a different time is fine
 
     run(db, fn)

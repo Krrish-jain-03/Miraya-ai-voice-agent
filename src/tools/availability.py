@@ -154,10 +154,17 @@ async def _next_free(db, clinic, day, specialty, doctor_id, now) -> tuple[Slot, 
 
 
 def _nearest(slots: list[Slot], want: time, n: int = 3) -> tuple[Slot, ...]:
-    def gap(s: Slot) -> int:
-        return abs((s.start.hour - want.hour) * 60 + s.start.minute - want.minute)
+    """Up to n options on BOTH sides of the wanted time: a caller asking for 3 PM in the break
+    hears the last slot before it and the first ones after it, not three slots all before."""
 
-    return tuple(sorted(sorted(slots, key=gap)[:n], key=lambda s: (s.start, s.doctor)))
+    def gap(s: Slot) -> int:
+        return (s.start.hour - want.hour) * 60 + s.start.minute - want.minute
+
+    later = sorted((s for s in slots if gap(s) >= 0), key=lambda s: (gap(s), s.doctor))
+    earlier = sorted((s for s in slots if gap(s) < 0), key=lambda s: (-gap(s), s.doctor))
+    pick = later[: n - 1] + earlier[:1]  # two after, one before
+    pick += [s for s in later[n - 1 :] + earlier[1:] if len(pick) < n][: n - len(pick)]
+    return tuple(sorted(pick[:n], key=lambda s: (s.start, s.doctor)))
 
 
 def _covers(start: time, end: time, t: time) -> bool:

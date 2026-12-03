@@ -83,9 +83,9 @@ CREATE TABLE appointments (
     CONSTRAINT appointments_slot_is_15_minutes CHECK (slot_end = slot_start + INTERVAL '15 minutes')
 );
 -- THE double-booking guards. Cancelled and rescheduled rows free their slot.
-CREATE UNIQUE INDEX appointments_doctor_slot_uq
+CREATE UNIQUE INDEX uq_appointments_doctor_slot
     ON appointments (doctor_id, appointment_date, slot_start) WHERE status = 'booked';
-CREATE UNIQUE INDEX appointments_patient_slot_uq
+CREATE UNIQUE INDEX uq_appointments_patient_slot
     ON appointments (patient_id, appointment_date, slot_start) WHERE status = 'booked';
 CREATE INDEX appointments_patient_idx ON appointments (patient_id, appointment_date);
 
