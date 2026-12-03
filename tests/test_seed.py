@@ -1,75 +1,107 @@
-"""Seed data tests: a no-DB sanity check, plus a real-DB load into a throwaway schema."""
+"""The seed is idempotent and data-driven: running it twice changes nothing, and editing the
+JSON then re-running updates fees, tags and hours in place without touching appointments."""
 
 import asyncio
+import copy
 import json
 import os
 import uuid
 
 import pytest
-from dbutil import FIXTURE_SEED as SEED_FILE
 from dotenv import load_dotenv
 
 from db.migrate import connect, migrate
-from db.seed import load_seed
+from db.seed import SEED_FILE, load_seed
 
 DATA = json.loads(SEED_FILE.read_text(encoding="utf-8"))
-CLINIC = DATA["clinics"][0]
 
 
-def test_seed_data_is_internally_consistent():
-    service_names = {s["name"] for s in CLINIC["services"]}
-    assert len(CLINIC["practitioners"]) == 3
-    for p in CLINIC["practitioners"]:
-        assert set(p["services"]) <= service_names  # no doctor offers an undefined service
-    # Shifts must differ: morning, afternoon, evening (distinct start times).
-    starts = {p["hours"][0]["start"] for p in CLINIC["practitioners"]}
-    assert len(starts) == 3
+def test_seed_data_matches_the_clinic_specification():
+    clinic = DATA["clinics"][0]
+    assert clinic["name"] == "Miraya Clinic" and clinic["timezone"] == "Asia/Kolkata"
+    assert (clinic["window_days"], clinic["min_lead_minutes"]) == (30, 15)
+    docs = {d["name"]: d for d in clinic["doctors"]}
+    assert list(docs) == ["Dr. Priya Joshi", "Dr. Rohan Sharma", "Dr. Ananya Singh",
+                          "Dr. Varun Kumar"]  # fmt: skip
+    assert {n: (d["specialty"], d["consultation_fee_inr"]) for n, d in docs.items()} == {
+        "Dr. Priya Joshi": ("Dental", 500), "Dr. Rohan Sharma": ("Dental", 500),
+        "Dr. Ananya Singh": ("Skin", 400), "Dr. Varun Kumar": ("Hair", 300),
+    }  # fmt: skip
+    for d in docs.values():  # Monday to Saturday only: weekday 6 (Sunday) appears nowhere
+        assert all(set(h["weekdays"]) == {0, 1, 2, 3, 4, 5} for h in d["hours"])
+    shifts = {n: [(h["start"], h["end"]) for h in d["hours"]] for n, d in docs.items()}
+    assert shifts == {
+        "Dr. Priya Joshi": [("10:00", "14:00")], "Dr. Rohan Sharma": [("17:00", "20:00")],
+        "Dr. Ananya Singh": [("12:00", "14:00"), ("17:00", "20:00")],
+        "Dr. Varun Kumar": [("17:00", "20:00")],
+    }  # fmt: skip
+    assert "dandruff" in docs["Dr. Varun Kumar"]["treated_conditions"]
+    assert "acne" in docs["Dr. Ananya Singh"]["treated_conditions"]
+    hair, skin = (
+        set(docs[n]["treated_conditions"]) for n in ("Dr. Varun Kumar", "Dr. Ananya Singh")
+    )
+    assert not hair & skin  # no tag routes to two specialties
 
 
 @pytest.fixture(scope="module")
-def loaded_schema():
+def schema():
     load_dotenv()
     url = os.environ.get("DATABASE_URL", "")
     if not url or "user:password@host" in url:
         pytest.skip("DATABASE_URL not configured")
-    schema = f"test_{uuid.uuid4().hex[:10]}"
+    name = f"test_{uuid.uuid4().hex[:10]}"
 
-    async def run(sql_fn):
+    async def setup():
         conn = await connect()
         try:
-            return await sql_fn(conn)
+            await migrate(conn, name)
         finally:
             await conn.close()
 
-    async def setup(conn):
-        await migrate(conn, schema)
-        async with conn.transaction():
-            await conn.execute(f'SET LOCAL search_path TO "{schema}", public')
-            return await load_seed(conn, DATA), await load_seed(conn, DATA)  # 2nd = re-run
+    asyncio.run(setup())
+    yield name
 
-    first_second = asyncio.run(run(setup))
-    yield schema, first_second, run
-    asyncio.run(run(lambda c: c.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')))
+    async def drop():
+        conn = await connect()
+        try:
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
+        finally:
+            await conn.close()
 
-
-def test_load_is_idempotent(loaded_schema):
-    _, (first, second), _ = loaded_schema
-    assert (first, second) == (1, 0)  # re-running never duplicates a clinic
+    asyncio.run(drop())
 
 
-def test_who_can_do_an_ultrasound_comes_from_data(loaded_schema):
-    schema, _, run = loaded_schema
+def seed_twice(schema, first, second):
+    async def go():
+        conn = await connect()
+        try:
+            async with conn.transaction():
+                await conn.execute(f'SET LOCAL search_path TO "{schema}", public')
+                added = [await load_seed(conn, first), await load_seed(conn, second)]
+                counts = {
+                    t: await conn.fetchval(f"SELECT count(*) FROM {t}")
+                    for t in ("clinics", "doctors", "doctor_schedules", "schedule_exceptions")
+                }
+                fee = await conn.fetchval("SELECT consultation_fee_inr FROM doctors"
+                                          " WHERE name = 'Dr. Priya Joshi'")  # fmt: skip
+                return added, counts, fee
+        finally:
+            await conn.close()
 
-    async def query(conn):
-        async with conn.transaction():
-            await conn.execute(f'SET LOCAL search_path TO "{schema}", public')
-            return await conn.fetch(
-                "SELECT p.name, min(h.start_time) AS start FROM practitioners p"
-                " JOIN practitioner_services ps ON ps.practitioner_id = p.id"
-                " JOIN services s ON s.id = ps.service_id AND s.name = 'Ultrasound'"
-                " JOIN doctor_schedules h ON h.practitioner_id = p.id GROUP BY p.name"
-            )
+    return asyncio.run(go())
 
-    rows = asyncio.run(run(query))
-    assert [r["name"] for r in rows] == ["Dr. Rohan Mehta"]
-    assert rows[0]["start"].hour == 12
+
+def test_loading_the_seed_twice_creates_everything_once(schema):
+    added, counts, fee = seed_twice(schema, DATA, DATA)
+    assert added == [1, 0]
+    assert counts == {"clinics": 1, "doctors": 4, "doctor_schedules": 30, "schedule_exceptions": 1}
+    assert fee == 500
+
+
+def test_editing_the_seed_updates_rows_in_place(schema):
+    changed = copy.deepcopy(DATA)
+    changed["clinics"][0]["doctors"][0]["consultation_fee_inr"] = 650
+    changed["clinics"][0]["doctors"][3]["treated_conditions"].append("test tag")
+    added, counts, fee = seed_twice(schema, changed, changed)
+    assert added == [0, 0] and counts["doctors"] == 4 and fee == 650
+    seed_twice(schema, DATA, DATA)  # put it back for any later test

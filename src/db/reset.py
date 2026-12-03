@@ -13,9 +13,10 @@ sys.path.insert(0, str(Path(__file__).parents[1]))  # makes `db` importable when
 from db.migrate import SAFE_NAME, connect, migrate  # noqa: E402
 from db.seed import SEED_FILE, load_seed  # noqa: E402
 
-TABLES = (
-    "idempotency_keys", "appointments", "doctor_schedules", "practitioner_hours",
-    "practitioner_services", "services", "practitioners", "clinics",
+TABLES = (  # the old (Sunrise/Miraya v1) names too, so any earlier layout is cleared
+    "idempotency_keys", "appointments", "patients", "schedule_exceptions", "doctor_schedules",
+    "practitioner_hours", "practitioner_services", "services", "practitioners", "doctors",
+    "clinics",
 )  # fmt: skip
 
 
@@ -27,6 +28,7 @@ async def main(schema: str) -> None:
         async with conn.transaction():
             for table in TABLES:  # CASCADE also drops the old constraints that point at them
                 await conn.execute(f'DROP TABLE IF EXISTS "{schema}"."{table}" CASCADE')
+            await conn.execute(f'DROP FUNCTION IF EXISTS "{schema}".appointments_inside_shift()')
         await migrate(conn, schema)
         async with conn.transaction():
             await conn.execute(f'SET LOCAL search_path TO "{schema}", public')

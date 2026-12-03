@@ -10,11 +10,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "11:00",
-          "phone": "9876500001"
+          "phone": "9876500001",
+          "specialty": "Dental"
         }
       ]
     }
@@ -30,11 +30,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD2}",
           "time": "17:30",
-          "phone": "9876500002"
+          "phone": "9876500002",
+          "specialty": "Dental"
         }
       ]
     }
@@ -50,11 +50,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD3}",
           "time": "13:00",
-          "phone": "9876500003"
+          "phone": "9876500003",
+          "specialty": "Skin"
         }
       ]
     }
@@ -70,11 +70,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD4}",
           "time": "18:00",
-          "phone": "9876500004"
+          "phone": "9876500004",
+          "specialty": "Skin"
         }
       ]
     }
@@ -90,11 +90,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Hair Consultation",
           "doctor": "Dr. Varun Kumar",
           "day": "{WD1}",
           "time": "17:45",
-          "phone": "9876500005"
+          "phone": "9876500005",
+          "specialty": "Hair"
         }
       ]
     }
@@ -112,11 +112,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD4}",
           "time": "18:15",
-          "phone": "9876500006"
+          "phone": "9876500006",
+          "specialty": "Skin"
         }
       ]
     }
@@ -132,11 +132,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD2}",
           "time": "18:00",
-          "phone": "9876500007"
+          "phone": "9876500007",
+          "specialty": "Skin"
         }
       ]
     }
@@ -153,11 +153,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD4}",
           "time": "17:00",
-          "phone": "9876500008"
+          "phone": "9876500008",
+          "specialty": "Dental"
         }
       ]
     }
@@ -173,11 +173,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "13:45",
-          "phone": "9876500009"
+          "phone": "9876500009",
+          "specialty": "Dental"
         }
       ]
     }
@@ -193,11 +193,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Hair Consultation",
           "doctor": "Dr. Varun Kumar",
           "day": "{SAT}",
           "time": "18:00",
-          "phone": "9876500010"
+          "phone": "9876500010",
+          "specialty": "Hair"
         }
       ]
     }
@@ -216,11 +216,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "10:00",
-          "phone": "9876500011"
+          "phone": "9876500011",
+          "specialty": "Dental"
         }
       ]
     }
@@ -237,11 +237,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "11:00",
-          "phone": "9876500012"
+          "phone": "9876500012",
+          "specialty": "Dental"
         }
       ]
     }
@@ -258,11 +258,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD1}",
           "time": "17:00",
-          "phone": "9876500014"
+          "phone": "9876500014",
+          "specialty": "Dental"
         }
       ]
     }
@@ -279,11 +279,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{SAT}",
           "time": "11:00",
-          "phone": "9876500015"
+          "phone": "9876500015",
+          "specialty": "Dental"
         }
       ]
     }
@@ -300,11 +300,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Hair Consultation",
           "doctor": "Dr. Varun Kumar",
           "day": "{WD1}",
           "time": "17:00",
-          "phone": "9876500016"
+          "phone": "9876500016",
+          "specialty": "Hair"
         }
       ]
     }
@@ -321,11 +321,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD2}",
           "time": "12:30",
-          "phone": "9876500017"
+          "phone": "9876500017",
+          "specialty": "Skin"
         }
       ]
     }
@@ -342,11 +342,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "10:00",
-          "phone": "9876500018"
+          "phone": "9876500018",
+          "specialty": "Dental"
         }
       ]
     }
@@ -363,11 +363,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD3}",
           "time": "18:00",
-          "phone": "9876500019"
+          "phone": "9876500019",
+          "specialty": "Dental"
         }
       ]
     }
@@ -384,11 +384,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD2}",
           "time": "18:00",
-          "phone": "9876500020"
+          "phone": "9876500020",
+          "specialty": "Skin"
         }
       ]
     }
@@ -405,30 +405,30 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD1}",
           "time": "17:30",
-          "phone": "9876500090"
+          "phone": "9876500090",
+          "specialty": "Dental"
         },
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD1}",
           "time": "18:00",
-          "phone": "9876500021"
+          "phone": "9876500021",
+          "specialty": "Dental"
         }
       ]
     },
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Rohan Sharma",
         "day": "{WD1}",
         "time": "17:30",
         "phone": "9876500090",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -444,30 +444,30 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "11:00",
-          "phone": "9876500090"
+          "phone": "9876500090",
+          "specialty": "Dental"
         },
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "11:15",
-          "phone": "9876500022"
+          "phone": "9876500022",
+          "specialty": "Dental"
         }
       ]
     },
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD2}",
         "time": "11:00",
         "phone": "9876500090",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -483,11 +483,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD1}",
           "time": "17:00",
-          "phone": "9876500023"
+          "phone": "9876500023",
+          "specialty": "Dental"
         }
       ]
     }
@@ -504,11 +504,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD3}",
           "time": "18:00",
-          "phone": "9876500024"
+          "phone": "9876500024",
+          "specialty": "Dental"
         }
       ]
     }
@@ -525,11 +525,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Hair Consultation",
           "doctor": "Dr. Varun Kumar",
           "day": "{WD3}",
           "time": "18:00",
-          "phone": "9876500025"
+          "phone": "9876500025",
+          "specialty": "Hair"
         }
       ]
     }
@@ -546,11 +546,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "monday",
           "time": "17:00",
-          "phone": "9876500026"
+          "phone": "9876500026",
+          "specialty": "Dental"
         }
       ]
     }
@@ -567,11 +567,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "10:15",
-          "phone": "9876500027"
+          "phone": "9876500027",
+          "specialty": "Dental"
         }
       ]
     }
@@ -588,11 +588,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD2}",
           "time": "12:00",
-          "phone": "9876500028"
+          "phone": "9876500028",
+          "specialty": "Skin"
         }
       ]
     }
@@ -608,22 +608,22 @@
       "rows": [
         {
           "status": "cancelled",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "10:00",
-          "phone": "9876500029"
+          "phone": "9876500029",
+          "specialty": "Dental"
         }
       ]
     },
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD2}",
         "time": "10:00",
         "phone": "9876500029",
-        "name": "Test Patient"
+        "name": "Test Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -638,22 +638,22 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "10:00",
-          "phone": "9876500030"
+          "phone": "9876500030",
+          "specialty": "Dental"
         }
       ]
     },
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD2}",
         "time": "10:00",
         "phone": "9876500030",
-        "name": "Test Patient"
+        "name": "Test Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -668,38 +668,38 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "10:00",
-          "phone": "9876500031"
+          "phone": "9876500031",
+          "specialty": "Dental"
         },
         {
           "status": "cancelled",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD2}",
           "time": "18:00",
-          "phone": "9876500031"
+          "phone": "9876500031",
+          "specialty": "Skin"
         }
       ]
     },
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD1}",
         "time": "10:00",
         "phone": "9876500031",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       },
       {
-        "service": "Skin Consultation",
         "doctor": "Dr. Ananya Singh",
         "day": "{WD2}",
         "time": "18:00",
         "phone": "9876500031",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Skin"
       }
     ]
   },
@@ -713,23 +713,23 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "10:00",
-          "phone": "9876500032"
+          "phone": "9876500032",
+          "specialty": "Dental"
         }
       ]
     },
     "affirm": false,
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD2}",
         "time": "10:00",
         "phone": "9876500032",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -744,23 +744,23 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "10:00",
-          "phone": "9876500033"
+          "phone": "9876500033",
+          "specialty": "Dental"
         }
       ]
     },
     "affirm": false,
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD2}",
         "time": "10:00",
         "phone": "9876500033",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -775,22 +775,22 @@
       "rows": [
         {
           "status": "cancelled",
-          "service": "Hair Consultation",
           "doctor": "Dr. Varun Kumar",
           "day": "{WD1}",
           "time": "17:00",
-          "phone": "9876500034"
+          "phone": "9876500034",
+          "specialty": "Hair"
         }
       ]
     },
     "seed": [
       {
-        "service": "Hair Consultation",
         "doctor": "Dr. Varun Kumar",
         "day": "{WD1}",
         "time": "17:00",
         "phone": "9876500034",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Hair"
       }
     ]
   },
@@ -805,23 +805,23 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "10:00",
-          "phone": "9876500035"
+          "phone": "9876500035",
+          "specialty": "Dental"
         }
       ]
     },
     "affirm": false,
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD2}",
         "time": "10:00",
         "phone": "9876500035",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -835,31 +835,31 @@
     "expect": {
       "rows": [
         {
-          "status": "cancelled",
-          "service": "Dental Consultation",
+          "status": "rescheduled",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "10:00",
-          "phone": "9876500036"
+          "phone": "9876500036",
+          "specialty": "Dental"
         },
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "11:00",
-          "phone": "9876500036"
+          "phone": "9876500036",
+          "specialty": "Dental"
         }
       ]
     },
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD1}",
         "time": "10:00",
         "phone": "9876500036",
-        "name": "Test Patient"
+        "name": "Test Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -873,31 +873,31 @@
     "expect": {
       "rows": [
         {
-          "status": "cancelled",
-          "service": "Dental Consultation",
+          "status": "rescheduled",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "10:00",
-          "phone": "9876500037"
+          "phone": "9876500037",
+          "specialty": "Dental"
         },
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD2}",
           "time": "10:30",
-          "phone": "9876500037"
+          "phone": "9876500037",
+          "specialty": "Dental"
         }
       ]
     },
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD1}",
         "time": "10:00",
         "phone": "9876500037",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -912,39 +912,39 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "10:00",
-          "phone": "9876500038"
+          "phone": "9876500038",
+          "specialty": "Dental"
         },
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Priya Joshi",
           "day": "{WD1}",
           "time": "11:00",
-          "phone": "9876500092"
+          "phone": "9876500092",
+          "specialty": "Dental"
         }
       ]
     },
     "affirm": false,
     "seed": [
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD1}",
         "time": "10:00",
         "phone": "9876500038",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       },
       {
-        "service": "Dental Consultation",
         "doctor": "Dr. Priya Joshi",
         "day": "{WD1}",
         "time": "11:00",
         "phone": "9876500092",
-        "name": "Other Patient"
+        "name": "Other Patient",
+        "specialty": "Dental"
       }
     ]
   },
@@ -984,11 +984,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD1}",
           "time": "17:00",
-          "phone": "9876500040"
+          "phone": "9876500040",
+          "specialty": "Dental"
         }
       ]
     }
@@ -1003,11 +1003,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Skin Consultation",
           "doctor": "Dr. Ananya Singh",
           "day": "{WD2}",
           "time": "17:00",
-          "phone": "9876500041"
+          "phone": "9876500041",
+          "specialty": "Skin"
         }
       ]
     }
@@ -1047,11 +1047,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD1}",
           "time": "17:00",
-          "phone": "9876500043"
+          "phone": "9876500043",
+          "specialty": "Dental"
         }
       ]
     }
@@ -1068,11 +1068,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Hair Consultation",
           "doctor": "Dr. Varun Kumar",
           "day": "{WD3}",
           "time": "17:00",
-          "phone": "9876500044"
+          "phone": "9876500044",
+          "specialty": "Hair"
         }
       ]
     }
@@ -1123,11 +1123,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Hair Consultation",
           "doctor": "Dr. Varun Kumar",
           "day": "{WD2}",
           "time": "17:00",
-          "phone": "9876500046"
+          "phone": "9876500046",
+          "specialty": "Hair"
         }
       ]
     }
@@ -1178,11 +1178,11 @@
       "rows": [
         {
           "status": "booked",
-          "service": "Dental Consultation",
           "doctor": "Dr. Rohan Sharma",
           "day": "{WD2}",
           "time": "18:00",
-          "phone": "9876500047"
+          "phone": "9876500047",
+          "specialty": "Dental"
         }
       ]
     }

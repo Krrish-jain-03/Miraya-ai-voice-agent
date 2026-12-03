@@ -5,15 +5,13 @@ import json
 import os
 import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
+from datetime import UTC, date, datetime
 
 import pytest
 from dotenv import load_dotenv
 
 from db.migrate import connect, migrate
-from db.seed import load_seed
-
-FIXTURE_SEED = Path(__file__).with_name("fixtures") / "sunrise_seed.json"  # not the live clinic
+from db.seed import SEED_FILE, load_seed
 
 
 @asynccontextmanager
@@ -28,31 +26,26 @@ async def tx(schema: str):
         await conn.close()
 
 
-async def _create(schema: str, seed: Path) -> dict:
+async def _create(schema: str) -> dict:
     conn = await connect()
     try:
         await migrate(conn, schema)
     finally:
         await conn.close()
     async with tx(schema) as c:
-        await load_seed(c, json.loads(seed.read_text(encoding="utf-8")))
-        rows = await c.fetch("SELECT id, name FROM practitioners")
-        svcs = await c.fetch("SELECT id, name FROM services")
-    return {
-        "schema": schema,
-        "prac": {r["name"]: r["id"] for r in rows},
-        "svc": {r["name"]: r["id"] for r in svcs},
-    }
+        await load_seed(c, json.loads(SEED_FILE.read_text(encoding="utf-8")))
+    return {"schema": schema}
 
 
-def seeded_schema(seed: Path = FIXTURE_SEED):
-    """Generator for use inside a module-scoped fixture: yields ids, drops the schema after."""
+def seeded_schema():
+    """Generator for use inside a module-scoped fixture: yields the schema, drops it after.
+    The data is the live clinic's seed, so these tests exercise the real Miraya rules."""
     load_dotenv()
     url = os.environ.get("DATABASE_URL", "")
     if not url or "user:password@host" in url:
         pytest.skip("DATABASE_URL not configured")
     schema = f"test_{uuid.uuid4().hex[:10]}"
-    info = asyncio.run(_create(schema, seed))
+    info = asyncio.run(_create(schema))
     yield info
 
     async def drop():
@@ -63,6 +56,15 @@ def seeded_schema(seed: Path = FIXTURE_SEED):
             await conn.close()
 
     asyncio.run(drop())
+
+
+# A fixed "now": Thursday 2 January 2031, 10:00 in Kolkata. January 2031: Mondays are 6, 13, 20,
+# 27; Sundays 5, 12, 19, 26. The booking window (30 days) therefore reaches 1 February.
+NOW = datetime(2031, 1, 2, 4, 30, tzinfo=UTC)
+
+
+def jan(d: int) -> date:
+    return date(2031, 1, d)
 
 
 class FakePool:
@@ -110,3 +112,25 @@ class FakePool:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+
+def run_db(db, fn, clean=True):
+    """fn(conn, clinic) the way production calls it: one pooled transaction with SET LOCAL (the
+    Neon pooler does not keep session settings). Appointments are emptied first when `clean`."""
+    from tools.clinic import load_clinic
+
+    async def go():
+        pool = FakePool(db["schema"])
+        try:
+            async with pool.acquire() as c:
+                if clean:
+                    await c.execute("DELETE FROM appointments")
+                    await c.execute("DELETE FROM patients")
+                    await c.execute("DELETE FROM schedule_exceptions WHERE reason LIKE 'T:%'")
+                clinic = await load_clinic(c)
+            async with pool.acquire() as c:
+                return await fn(c, clinic)
+        finally:
+            await pool.close()
+
+    return asyncio.run(go())

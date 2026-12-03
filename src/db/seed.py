@@ -1,9 +1,14 @@
-"""Load seed_data.json (pure data) into Postgres. Usage: uv run python src/db/seed.py [schema]."""
+"""Load seed_data.json (pure data) into Postgres. Usage: uv run python src/db/seed.py [schema].
+
+Idempotent: every row is keyed by its natural key (clinic name, doctor name, schedule window)
+and upserted, so running it twice changes nothing, and editing the JSON then re-running updates
+fees, conditions and hours in place without touching appointments.
+"""
 
 import asyncio
 import json
 import sys
-from datetime import time
+from datetime import date, time
 from pathlib import Path
 
 import asyncpg
@@ -15,45 +20,64 @@ SEED_FILE = Path(__file__).with_name("seed_data.json")
 
 
 async def load_seed(conn: asyncpg.Connection, data: dict) -> int:
-    """Insert clinics from `data`; skip any clinic whose name already exists. Returns count added.
+    """Upsert the clinics in `data`. Returns how many clinics were NEW.
 
-    Call inside a transaction with search_path set. A typo in a service name raises KeyError,
-    which aborts the whole transaction: seed data fails loudly, never half-loads.
+    Call inside a transaction with search_path set. A malformed row raises, which aborts the
+    whole transaction: seed data fails loudly, never half-loads.
     """
     added = 0
     for clinic in data["clinics"]:
-        if await conn.fetchval("SELECT 1 FROM clinics WHERE name = $1", clinic["name"]):
-            continue
-        cid = await conn.fetchval(
-            "INSERT INTO clinics (name, timezone, slot_step_minutes, policy_note)"
-            " VALUES ($1, $2, $3, $4) RETURNING id",
-            clinic["name"], clinic["timezone"], clinic.get("slot_step_minutes", 15),
-            clinic.get("policy_note"),
-        )  # fmt: skip
-        service_ids = {}
-        for s in clinic["services"]:
-            service_ids[s["name"]] = await conn.fetchval(
-                "INSERT INTO services (clinic_id, name, duration_minutes, fee_inr, conditions)"
+        row = await conn.fetchrow("SELECT id FROM clinics WHERE name = $1", clinic["name"])
+        if row is None:
+            added += 1
+            cid = await conn.fetchval(
+                "INSERT INTO clinics (name, timezone, policy_note, window_days, min_lead_minutes)"
                 " VALUES ($1, $2, $3, $4, $5) RETURNING id",
-                cid, s["name"], s["duration_minutes"], s.get("fee_inr"), s.get("conditions", []),
+                clinic["name"], clinic["timezone"], clinic.get("policy_note"),
+                clinic.get("window_days", 30), clinic.get("min_lead_minutes", 15),
             )  # fmt: skip
-        for p in clinic["practitioners"]:
-            pid = await conn.fetchval(
-                "INSERT INTO practitioners (clinic_id, name, specialty, qualifications, pronouns)"
-                " VALUES ($1, $2, $3, $4, $5) RETURNING id",
-                cid, p["name"], p["specialty"], p.get("qualifications"), p.get("pronouns"),
+        else:
+            cid = row["id"]
+            await conn.execute(
+                "UPDATE clinics SET timezone = $2, policy_note = $3, window_days = $4,"
+                " min_lead_minutes = $5 WHERE id = $1",
+                cid, clinic["timezone"], clinic.get("policy_note"),
+                clinic.get("window_days", 30), clinic.get("min_lead_minutes", 15),
             )  # fmt: skip
-            for name in p["services"]:
-                await conn.execute(
-                    "INSERT INTO practitioner_services VALUES ($1, $2)", pid, service_ids[name]
-                )
-            for h in p["hours"]:
+        ids = {}
+        for d in clinic["doctors"]:
+            ids[d["name"]] = await conn.fetchval(
+                "INSERT INTO doctors (clinic_id, name, specialty, qualifications, pronouns,"
+                " consultation_fee_inr, treated_conditions) VALUES ($1, $2, $3, $4, $5, $6, $7)"
+                " ON CONFLICT (clinic_id, name) DO UPDATE SET specialty = EXCLUDED.specialty,"
+                " qualifications = EXCLUDED.qualifications, pronouns = EXCLUDED.pronouns,"
+                " consultation_fee_inr = EXCLUDED.consultation_fee_inr,"
+                " treated_conditions = EXCLUDED.treated_conditions RETURNING id",
+                cid, d["name"], d["specialty"], d.get("qualifications"), d.get("pronouns"),
+                d["consultation_fee_inr"], d.get("treated_conditions", []),
+            )  # fmt: skip
+            for h in d["hours"]:
                 for weekday in h["weekdays"]:
                     await conn.execute(
-                        "INSERT INTO doctor_schedules VALUES ($1, $2, $3, $4)",
-                        pid, weekday, time.fromisoformat(h["start"]), time.fromisoformat(h["end"]),
+                        "INSERT INTO doctor_schedules VALUES ($1, $2, $3, $4)"
+                        " ON CONFLICT (doctor_id, weekday, start_time)"
+                        " DO UPDATE SET end_time = EXCLUDED.end_time",
+                        ids[d["name"]], weekday, time.fromisoformat(h["start"]),
+                        time.fromisoformat(h["end"]),
                     )  # fmt: skip
-        added += 1
+        for e in clinic.get("exceptions", []):
+            who = ids[e["doctor"]] if e.get("doctor") else None
+            start = time.fromisoformat(e["start"]) if e.get("start") else None
+            end = time.fromisoformat(e["end"]) if e.get("end") else None
+            when = date.fromisoformat(e["date"])
+            await conn.execute(
+                "INSERT INTO schedule_exceptions (clinic_id, doctor_id, exception_date,"
+                " start_time, end_time, reason) SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS ("
+                " SELECT 1 FROM schedule_exceptions WHERE clinic_id = $1"
+                " AND doctor_id IS NOT DISTINCT FROM $2 AND exception_date = $3"
+                " AND start_time IS NOT DISTINCT FROM $4)",
+                cid, who, when, start, end, e["reason"],
+            )  # fmt: skip
     return added
 
 
@@ -67,7 +91,7 @@ async def main(schema: str) -> None:
         async with conn.transaction():
             await conn.execute(f'SET LOCAL search_path TO "{schema}", public')
             added = await load_seed(conn, json.loads(SEED_FILE.read_text(encoding="utf-8")))
-        print(f"seeded {added} clinic(s) into '{schema}'")
+        print(f"seeded {added} new clinic(s) into '{schema}'")
     finally:
         await conn.close()
 

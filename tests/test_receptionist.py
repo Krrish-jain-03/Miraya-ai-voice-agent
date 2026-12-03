@@ -8,8 +8,9 @@ import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import asyncpg
 import pytest
@@ -29,22 +30,20 @@ from receptionist import (
     prompt_block,
     speakable,
 )
-from tools.lookup import Clinic, load_clinic
+from tools.clinic import Clinic, Doctor
+from tools.lookup import load_clinic
 
 CLINIC = Clinic(
     1, "Test Clinic", "Asia/Kolkata",
-    {"Blood Test": (1, 15), "ECG": (2, 20)},
-    {"Dr. A": (1, "General Physician")},
-    {"Blood Test": ("Dr. A",)},
-    {"Dr. A": "Monday to Saturday, 8:00 AM to 11:00 AM"},
-    {"Blood Test": 300, "ECG": None},
-    {"Blood Test": ("fever", "weakness")},
-    {"Dr. A": "she/her"},
+    {"Dr. A": Doctor(1, "Dr. A", "Dental", 300, ("fever", "weakness"), "she/her", "",
+                     "Monday to Saturday, 8:00 AM to 11:00 AM"),
+     "Dr. B": Doctor(2, "Dr. B", "Skin", 400, ("acne",), "he/him", "",
+                     "Monday, 12:00 PM to 1:00 PM")},
     "Closed on Sundays.",
 )  # fmt: skip
 TOOLS = {
-    "check_availability", "find_my_appointments", "prepare_booking", "prepare_cancel",
-    "prepare_reschedule", "confirm_pending", "discard_pending", "end_call",
+    "find_doctor_for", "check_availability", "find_my_appointments", "prepare_booking",
+    "prepare_cancel", "prepare_reschedule", "confirm_pending", "discard_pending", "end_call",
 }  # fmt: skip
 
 
@@ -61,7 +60,9 @@ class FakeSpeech:
         fn(self)  # the goodbye "finished playing" at once
 
 
-HEARD = "sharma mehta nair 98765 43210 9876500004 9876500001 9123456780"  # what the callers said
+HEARD = (
+    "joshi sharma singh kumar 98765 43210 9876500004 9876500001 9123456780"  # what the callers said
+)
 
 
 class StubSession:
@@ -116,8 +117,11 @@ def call(agent, name, ctx, **kwargs):
 def test_prompt_block_holds_clinic_data_and_todays_date_but_no_date_format_rules():
     text = prompt_block(CLINIC, date(2026, 11, 29))
     assert "Test Clinic" in text and "Closed on Sundays." in text
-    assert "Blood Test (15 min, 300 rupees) for fever, weakness: Dr. A (she/her) works" in text
-    assert "ECG (20 min): no doctor" in text  # no published fee: no fee is spoken
+    assert (
+        "Dental consultation (15 min) for fever, weakness: Dr. A (she/her), 300 rupees, works"
+        in text
+    )
+    assert "Skin consultation (15 min) for acne: Dr. B (he/him), 400 rupees" in text
     assert "works Monday to Saturday, 8:00 AM to 11:00 AM" in text
     assert "Today is Sunday 29 November 2026." in text
     assert "YYYY" not in text and "YYYY" not in BASE_INSTRUCTIONS  # never ask callers for a format
@@ -131,7 +135,7 @@ def test_tools_are_registered_with_strict_schemas_within_the_token_budget():
     assert all(f["strict"] and f["parameters"]["additionalProperties"] is False
                for f in by_name.values())  # fmt: skip
     # Re-sent on EVERY request against Groq's 8K tokens/minute: about 700 tokens at this size.
-    assert len(json.dumps(schemas)) < 3300
+    assert len(json.dumps(schemas)) < 4200
 
 
 def run_guarded(fn, error=None):
@@ -242,7 +246,16 @@ def scenario(db, pool=None, interrupted=False, session=None):
     return build()
 
 
-BOOKING = {"service": "consultation", "doctor": "sharma", "day": "2031-01-27", "at_time": "09:00",
+def open_days(n: int) -> list[str]:
+    """The next n days the clinic is open (not Sunday), starting 3 days from now, as ISO dates.
+    Each test books on its own day, so tests never collide on the shared throwaway schema."""
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    days = [today + timedelta(days=3 + i) for i in range(n + 6)]
+    return [d.isoformat() for d in days if d.weekday() != 6][:n]
+
+
+DAYS = open_days(12)
+BOOKING = {"specialty": "Dental", "doctor": "joshi", "day": DAYS[0], "at_time": "11:00",
            "patient_name": "Asha Rao", "phone": "98765 43210"}  # fmt: skip
 
 
@@ -265,12 +278,12 @@ def test_the_booking_flow_is_spoken_by_code_then_confirmed(db):
             await pool.close()
 
     wrote_early, pending, confirmed, ctx = asyncio.run(go())
-    (spoken, interruptible), = ctx.session.said
+    ((spoken, interruptible),) = ctx.session.said
     assert spoken == f"To confirm: {pending.readback}. Is that correct?"
     assert "phone number 9 8 7 6 5 4 3 2 1 0" in spoken  # digit by digit, from the stored value
     assert interruptible is False  # a required disclosure: it cannot be cut off half-way
     assert wrote_early == 0 and pending.delivered()
-    assert confirmed.startswith("Confirmed: the appointment is booked. Reference number")
+    assert confirmed.startswith("Confirmed: the appointment is booked. Booking code M R C")
     assert ctx.userdata.pending is None and ctx.interruptions_blocked
     assert ("One moment while I do that.", 0.4) in ctx.fillers
 
@@ -281,11 +294,13 @@ def test_a_correction_replaces_the_stored_number_and_the_new_number_is_what_is_s
     async def go():
         agent, ctx, pool = await scenario(db)
         try:
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-28", "phone": "9876500004"})
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-28", "phone": "9876500001"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[1], "phone": "9876500004"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[1], "phone": "9876500001"})
             await call(agent, "confirm_pending", ctx)
             row = await pool.fetchrow(
-                "SELECT patient_phone FROM appointments WHERE start_time = '2031-01-28 09:00+05:30'"
+                "SELECT p.phone FROM appointments a JOIN patients p ON p.id = a.patient_id"
+                " WHERE a.appointment_date = $1",
+                date.fromisoformat(DAYS[1]),
             )
             return ctx, row
         finally:
@@ -295,7 +310,7 @@ def test_a_correction_replaces_the_stored_number_and_the_new_number_is_what_is_s
     first, second = (text for text, _ in ctx.session.said)
     assert "9 8 7 6 5 0 0 0 0 4" in first and "9 8 7 6 5 0 0 0 0 4" not in second
     assert "phone number 9 8 7 6 5 0 0 0 0 1" in second  # what the caller heard last
-    assert row["patient_phone"] == "+919876500001"  # ...is exactly what was written
+    assert row["phone"] == "+919876500001"  # ...is exactly what was written
 
 
 @pytest.mark.parametrize(
@@ -307,11 +322,13 @@ def test_a_yes_does_not_count_until_the_whole_read_back_was_delivered(db, sessio
     async def go():
         agent, ctx, pool = await scenario(db, session=session)
         try:
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-29"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[2]})
             with pytest.raises(ToolError, match="did not finish playing"):
                 await call(agent, "confirm_pending", ctx)
-            return await pool.fetchval("SELECT count(*) FROM appointments WHERE start_time = "
-                                       "'2031-01-29 09:00+05:30'")  # fmt: skip
+            return await pool.fetchval(
+                "SELECT count(*) FROM appointments WHERE appointment_date = $1",
+                date.fromisoformat(DAYS[2]),
+            )
         finally:
             await pool.close()
 
@@ -334,7 +351,7 @@ def test_a_stale_pending_action_cannot_be_confirmed(db):
     async def go():
         agent, ctx, pool = await scenario(db)
         try:
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-02-03"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[3]})
             ctx.userdata.pending.created -= 200  # the read-back was 200 s ago
             return await call(agent, "confirm_pending", ctx)
         finally:
@@ -348,9 +365,9 @@ def test_a_failed_request_speaks_nothing_and_clears_the_old_pending_action(db):
     async def go():
         agent, ctx, pool = await scenario(db)
         try:
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-02-04"})
-            with pytest.raises(ToolError, match="Valid services"):
-                await call(agent, "prepare_booking", ctx, **BOOKING | {"service": "massage"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[4]})
+            with pytest.raises(ToolError, match="Valid specialties"):
+                await call(agent, "prepare_booking", ctx, **BOOKING | {"specialty": "cardiology"})
             return ctx
         finally:
             await pool.close()
@@ -364,7 +381,7 @@ def test_discard_forgets_the_pending_action(db):
     async def go():
         agent, ctx, pool = await scenario(db)
         try:
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-02-05"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[5]})
             text = await call(agent, "discard_pending", ctx)
             return text, ctx.userdata.pending
         finally:
@@ -379,12 +396,13 @@ def test_an_unknown_outcome_keeps_the_action_and_a_retry_books_once(db):
         flaky = FakePool(db["schema"], fail_first=1)
         agent, ctx, pool = await scenario(db, pool=flaky)
         try:
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-30"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[6]})
             first = await call(agent, "confirm_pending", ctx)
             kept = ctx.userdata.pending is not None
             second = await call(agent, "confirm_pending", ctx)  # connection is back
             rows = await pool.fetchval(
-                "SELECT count(*) FROM appointments WHERE start_time = '2031-01-30 09:00+05:30'"
+                "SELECT count(*) FROM appointments WHERE appointment_date = $1",
+                date.fromisoformat(DAYS[6]),
             )
             return first, kept, second, rows
         finally:
@@ -399,11 +417,12 @@ def test_an_interrupted_call_does_not_write(db):
     async def go():
         agent, ctx, pool = await scenario(db, interrupted=True)
         try:
-            await prepare(agent, ctx, **BOOKING | {"day": "2031-01-31"})
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[7]})
             with pytest.raises(ToolError, match="interrupted"):
                 await call(agent, "confirm_pending", ctx)
             return await pool.fetchval(
-                "SELECT count(*) FROM appointments WHERE start_time = '2031-01-31 09:00+05:30'"
+                "SELECT count(*) FROM appointments WHERE appointment_date = $1",
+                date.fromisoformat(DAYS[7]),
             )
         finally:
             await pool.close()
@@ -422,8 +441,12 @@ def test_the_llm_is_configured_so_replies_cannot_run_on(monkeypatch):
 
 
 def test_the_prompt_forbids_speaking_beside_a_tool_and_restating_details():
-    for rule in ("write no words in that reply", "never restate details yourself",
-                 "Never change or round a time", "Never call a tool until you have every value"):
+    for rule in (
+        "write no words in that reply",
+        "never restate details yourself",
+        "Never change or round a time",
+        "Never call a tool until you have every value",
+    ):
         assert rule in BASE_INSTRUCTIONS  # fmt: skip
 
 
@@ -465,7 +488,7 @@ def test_a_second_draft_is_cut_but_the_first_is_kept(pieces, heard):
 @pytest.mark.parametrize(
     "reply",
     [
-        "Dr. Nair is free at 5:30 p.m. today. Shall I book it?",  # abbreviations
+        "Dr. Sharma is free at 5:30 p.m. today. Shall I book it?",  # abbreviations
         "Your appointment is on Monday 30 November at 5.30 PM. Anything else?",
         "Sure, I can help. What day would you like?",
     ],
@@ -483,8 +506,8 @@ def test_a_doctor_the_caller_never_named_is_not_used_and_a_phone_they_never_said
             with pytest.raises(ToolError, match="not what the caller said"):
                 await call(agent, "prepare_booking", ctx, **BOOKING | {"phone": "98765 43211"})
             assert ctx.session.said == []  # nothing was read back
-            # the model guesses "sharma" for 5 PM; the caller never said it, so the guess is
-            # dropped and code picks the one doctor free then (Sharma works mornings only)
+            # the model guesses "joshi" for 5 PM; the caller never said it, so the guess is
+            # dropped and code picks the one doctor free then (Joshi works mornings only)
             with pytest.raises(StopResponse):
                 await call(agent, "prepare_booking", ctx, **BOOKING | {"at_time": "17:00"})
             return ctx
@@ -492,7 +515,7 @@ def test_a_doctor_the_caller_never_named_is_not_used_and_a_phone_they_never_said
             await pool.close()
 
     said = asyncio.run(go()).session.said
-    assert len(said) == 1 and "Dr. Priya Nair" in said[0][0] and "Sharma" not in said[0][0]
+    assert len(said) == 1 and "Dr. Rohan Sharma" in said[0][0] and "Joshi" not in said[0][0]
 
 
 def test_spelled_out_digits_count_as_heard():
@@ -504,7 +527,7 @@ def test_spelled_out_digits_count_as_heard():
 def test_a_question_and_a_tool_call_in_one_reply_drops_the_tool_call(monkeypatch):
     tool_call = llm.FunctionToolCall(name="prepare_booking", arguments="{}", call_id="c1")
     chunks = [
-        llm.ChatChunk(id="1", delta=llm.ChoiceDelta(role="assistant", content="Sharma or Nair?")),
+        llm.ChatChunk(id="1", delta=llm.ChoiceDelta(role="assistant", content="Sharma or Joshi?")),
         llm.ChatChunk(id="1", delta=llm.ChoiceDelta(tool_calls=[tool_call])),
     ]
 
@@ -527,7 +550,7 @@ def test_a_question_and_a_tool_call_in_one_reply_drops_the_tool_call(monkeypatch
 def test_double_and_triple_digits_spoken_by_the_caller_count():
     from receptionist import digits_said
 
-    assert digits_said("nine double eight triple five 1 2 3") == "9885551"+"23"
+    assert digits_said("nine double eight triple five 1 2 3") == "9885551" + "23"
 
 
 def hang_up_ctx(heard, pending=None, agent_said=None):
@@ -554,8 +577,13 @@ def test_a_goodbye_hangs_up_after_the_spoken_goodbye(words):
 
 @pytest.mark.parametrize(
     "words",
-    ["can you please cut the call", "please hang up", "end the call", "that'll be all",
-     "No, I'm fine"],
+    [
+        "can you please cut the call",
+        "please hang up",
+        "end the call",
+        "that'll be all",
+        "No, I'm fine",
+    ],
 )
 def test_asking_to_end_the_call_hangs_up(words):
     ctx = hang_up_ctx(words)

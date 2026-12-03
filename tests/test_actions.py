@@ -1,31 +1,27 @@
-"""prepare -> execute for booking, cancelling and rescheduling (Turn 5b). Real DB, no LLM."""
+"""Two-step changes: PREPARE validates and stores one action, EXECUTE performs exactly that.
+Real database, fixed clock (NOW = Thursday 2 January 2031, 10:00 IST)."""
 
 import asyncio
-import re
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import time
 
 import pytest
-from dbutil import FakePool, seeded_schema
+from dbutil import NOW, FakePool, jan, seeded_schema
 
 from tools.actions import (
-    MAX_ATTEMPTS,
-    PENDING_TTL_S,
+    GAVE_UP,
+    UNKNOWN_OUTCOME,
     PendingAction,
     execute,
-    parse_time,
     prepare_booking,
     prepare_cancel,
     prepare_reschedule,
+    spoken_code,
     spoken_phone,
 )
 from tools.lookup import load_clinic
 
-IST = timezone(timedelta(hours=5, minutes=30))
-ASHA, BOB = "98765 43210", "9123456780"
-
-
-def d(day):
-    return date(2031, 1, day)  # Jan 2031: Mon 6/13/20/27; Sharma works Mon-Sat 08-11
+MON, TUE = jan(6), jan(7)
+ASHA, BALA = "98765 43210", "9876500002"
 
 
 @pytest.fixture(scope="module")
@@ -34,11 +30,14 @@ def db():
 
 
 def run(db, fn, pool=None):
-    """Run fn(pool, clinic) against the test schema."""
+    """fn(pool, clinic) against a clean schema; the pool is the production-shaped FakePool."""
 
     async def go():
         p = pool or FakePool(db["schema"])
         try:
+            async with p.acquire() as c:
+                await c.execute("DELETE FROM appointments")
+                await c.execute("DELETE FROM patients")
             return await fn(p, await load_clinic(p))
         finally:
             await p.close()
@@ -46,248 +45,197 @@ def run(db, fn, pool=None):
     return asyncio.run(go())
 
 
-def count(db, where="true"):
-    return run(db, lambda p, c: p.fetchval(f"SELECT count(*) FROM appointments WHERE {where}"))
+async def booked(p, clinic, who="Joshi", day=MON, at="11:00", phone=ASHA, name="Asha Rao"):
+    pending = await prepare_booking(p, clinic, "dental", who, day, at, name, phone, NOW)
+    return await execute(p, clinic, pending, NOW)
 
 
-def reference(text: str) -> int:
-    return int(re.search(r"Reference number (\d+)", text).group(1))
-
-
-def booked(db, day, at, phone=ASHA, name="Asha Rao", doctor="sharma", service="consultation"):
-    """Prepare + execute a booking; returns the reference number from the confirmation."""
-
-    async def go(p, c):
-        pending = await prepare_booking(p, c, service, doctor, day, at, name, phone)
-        return (await execute(p, c, pending)).text
-
-    return reference(run(db, go))
-
-
-def test_prepare_booking_reads_back_everything_and_writes_nothing(db):
-    before = count(db)
-    p = run(db, lambda p, c: prepare_booking(p, c, "blood test", "sharma", d(6), "9:00",
-                                             "Asha Rao", ASHA))  # fmt: skip
-    assert p.kind == "book" and p.phone == "+919876543210"
-    assert p.readback == (
-        "Blood Test with Dr. Anita Sharma on Monday 6 January at 9:00 AM for Asha Rao, "
-        "phone number 9 8 7 6 5 4 3 2 1 0"
-    )
-    assert count(db) == before  # preparing writes nothing
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"service": "x-ray"}, "Valid services"),
-        ({"doctor": "nobody"}, "Valid doctors"),
-        ({"at": "banana"}, "could not understand that time"),
-        ({"name": "  "}, "name is needed"),
-        ({"phone": "123"}, "not valid"),
-        ({"at": "09:07"}, "is not free"),  # off the 5-minute grid
-        ({"service": "ultrasound"}, "is not free"),  # Sharma does not offer it
-        ({"now": datetime(2031, 1, 10, tzinfo=IST)}, "already passed"),
-    ],
-)
-def test_prepare_booking_refuses_unusable_requests_with_a_speakable_reason(db, kwargs, message):
-    args = {"service": "consultation", "doctor": "sharma", "at": "09:00", "name": "Asha",
-            "phone": ASHA, "now": None} | kwargs  # fmt: skip
-    before = count(db)
-    with pytest.raises(ValueError, match=message):
-        run(db, lambda p, c: prepare_booking(p, c, args["service"], args["doctor"], d(6),
-                                             args["at"], args["name"], args["phone"],
-                                             args["now"]))  # fmt: skip
-    assert count(db) == before
-
-
-def test_a_taken_time_names_alternatives(db):
-    booked(db, d(7), "10:00")
-    with pytest.raises(ValueError, match="not free.*Free General Consultation times"):
-        run(db, lambda p, c: prepare_booking(p, c, "consultation", "sharma", d(7), "10:00",
-                                             "Bob", BOB))  # fmt: skip
-
-
-def test_execute_writes_exactly_what_was_read_back(db):
-    async def go(p, c):
-        pending = await prepare_booking(p, c, "consultation", "mehta", d(13), "12:20",
-                                        "Asha Rao", ASHA)  # fmt: skip
-        out = await execute(p, c, pending)
-        row = await p.fetchrow("SELECT * FROM appointments WHERE start_time = $1", pending.start)
-        return pending, out, row
-
-    pending, out, row = run(db, go)
-    assert out.done and out.text.startswith("Confirmed: the appointment is booked. Reference")
-    assert row["practitioner_id"] == pending.practitioner_id
-    assert row["service_id"] == pending.service_id
-    assert (row["patient_name"], row["patient_phone"]) == ("Asha Rao", "+919876543210")
-
-
-def test_a_retry_after_a_lost_reply_cannot_double_book(db):
-    async def go(p, c):
-        pending = await prepare_booking(p, c, "consultation", "sharma", d(14), "09:00",
-                                        "Asha Rao", ASHA)  # fmt: skip
-        first = await execute(p, c, pending)
-        again = await execute(p, c, pending)  # the caller never heard the first answer
-        return first, again
-
-    first, again = run(db, go)
-    assert reference(first.text) == reference(again.text) and "Confirmed" in again.text
-    assert count(db, "start_time = '2031-01-14 09:00+05:30'") == 1
-
-
-def test_an_unreachable_database_keeps_the_action_pending_then_gives_up(db):
-    async def go(p, c):
-        pending = await prepare_booking(p, c, "consultation", "sharma", d(15), "09:00",
-                                        "Asha Rao", ASHA)  # fmt: skip
-        flaky = FakePool(db["schema"], fail_first=1)
-        try:
-            first = await execute(flaky, c, pending)
-            second = await execute(flaky, c, pending)  # connection is back
-        finally:
-            await flaky.close()
-        return first, second
-
-    first, second = run(db, go)
-    assert not first.done and "Do NOT say it is done" in first.text
-    assert second.done and "Confirmed" in second.text
-    assert count(db, "start_time = '2031-01-15 09:00+05:30'") == 1
-
-
-def test_it_stops_retrying_after_max_attempts_and_never_claims_success(db):
-    async def go(p, c):
-        pending = await prepare_booking(p, c, "consultation", "sharma", d(15), "10:00",
-                                        "Asha Rao", ASHA)  # fmt: skip
-        dead = FakePool(db["schema"], fail_always=True)
-        return [await execute(dead, c, pending) for _ in range(MAX_ATTEMPTS)]
-
-    outs = run(db, go)
-    assert [o.done for o in outs] == [False] * (MAX_ATTEMPTS - 1) + [True]
-    assert all("Confirmed" not in o.text for o in outs) and "call back" in outs[-1].text
-    assert count(db, "start_time = '2031-01-15 10:00+05:30'") == 0
-
-
-def test_a_slot_taken_between_prepare_and_confirm_is_reported_not_overwritten(db):
-    async def go(p, c):
-        mine = await prepare_booking(p, c, "consultation", "sharma", d(20), "09:00",
-                                     "Asha Rao", ASHA)  # fmt: skip
-        theirs = await prepare_booking(p, c, "consultation", "sharma", d(20), "09:00", "Bob", BOB)
-        await execute(p, c, theirs)  # Bob confirms first
-        return await execute(p, c, mine)
-
-    out = run(db, go)
-    assert out.done and "just taken" in out.text and "Nearby free times" in out.text
-    assert count(db, "start_time = '2031-01-20 09:00+05:30'") == 1
-
-
-def test_cancel_needs_the_right_phone_and_says_the_same_thing_for_a_wrong_id(db):
-    ref = booked(db, d(21), "09:00")
-    for appt, phone in [(ref, BOB), (999_999, ASHA)]:
-        with pytest.raises(ValueError, match="No booked appointment matches"):
-            run(db, lambda p, c, a=appt, ph=phone: prepare_cancel(p, c, a, ph))
-    assert count(db, "start_time = '2031-01-21 09:00+05:30' AND status = 'booked'") == 1
-
-
-def test_cancel_reads_back_then_cancels_and_a_repeat_is_harmless(db):
-    ref = booked(db, d(22), "09:00")
-
-    async def go(p, c):
-        pending = await prepare_cancel(p, c, ref, ASHA)
-        return pending, await execute(p, c, pending), await execute(p, c, pending)
-
-    pending, first, second = run(db, go)
-    assert pending.readback == (
-        "cancel the General Consultation with Dr. Anita Sharma on Wednesday 22 January at "
-        "9:00 AM, for phone number 9 8 7 6 5 4 3 2 1 0"
-    )
-    assert "Confirmed: the appointment is cancelled" in first.text
-    assert "already cancelled" in second.text
-    assert count(db, "start_time = '2031-01-22 09:00+05:30' AND status = 'booked'") == 0
-
-
-def test_reschedule_reads_back_both_times_and_moves_the_appointment(db):
-    ref = booked(db, d(23), "09:00")
-
-    async def go(p, c):
-        pending = await prepare_reschedule(p, c, ref, ASHA, d(23), "10:00")
-        return pending, await execute(p, c, pending)
-
-    pending, out = run(db, go)
-    assert "move the General Consultation from" in pending.readback
-    assert "at 9:00 AM to Dr. Anita Sharma on" in pending.readback
-    assert "at 10:00 AM" in pending.readback
-    assert "Confirmed: the appointment is moved" in out.text
-    assert count(db, "start_time = '2031-01-23 09:00+05:30' AND status = 'booked'") == 0
-    assert count(db, "start_time = '2031-01-23 10:00+05:30' AND status = 'booked'") == 1
-
-
-def test_reschedule_refuses_same_time_taken_time_and_wrong_phone(db):
-    ref = booked(db, d(24), "09:00")
-    booked(db, d(24), "10:00", phone=BOB, name="Bob")
-    cases = [
-        ((ref, ASHA, "09:00"), "already at that time"),
-        ((ref, ASHA, "10:00"), "not free"),
-        ((ref, BOB, "11:00"), "No booked appointment matches"),
-    ]
-    for (appt, phone, at), message in cases:
-        with pytest.raises(ValueError, match=message):
-            run(db, lambda p, c, a=appt, ph=phone, t=at: prepare_reschedule(p, c, a, ph, d(24), t))
-    assert count(db, "start_time = '2031-01-24 09:00+05:30' AND status = 'booked'") == 1
-
-
-def test_a_pending_action_expires():
-    p = PendingAction("cancel", "x", "+919876543210")
-    assert not p.expired(now=p.created + PENDING_TTL_S - 1)
-    assert p.expired(now=p.created + PENDING_TTL_S + 1)
-
-
-@pytest.mark.parametrize(
-    ("said", "expected"),
-    [("10:00", (10, 0)), ("10", (10, 0)), ("10 am", (10, 0)), ("2:30 pm", (14, 30)),
-     ("2:30PM", (14, 30)), ("14:30", (14, 30)), ("12 am", (0, 0)), ("12 pm", (12, 0)),
-     ("9:05 a.m.", (9, 5)), (" 9:00 ", (9, 0))],
-)  # fmt: skip
-def test_times_are_understood_the_way_callers_say_them(said, expected):
-    t = parse_time(said)
-    assert (t.hour, t.minute) == expected
-
-
-@pytest.mark.parametrize("said", ["", "banana", "25:00", "10:75", "ten"])
-def test_unclear_times_ask_again_without_demanding_a_format(said):
-    with pytest.raises(ValueError, match="could not understand that time"):
-        parse_time(said)
-
-
-def test_phone_is_spoken_digit_by_digit():
+def test_the_phone_and_the_code_are_spoken_digit_by_digit():
     assert spoken_phone("+919876543210") == "9 8 7 6 5 4 3 2 1 0"
+    assert spoken_code("MRC-4821") == "M R C 4 8 2 1"
 
 
-def test_the_doctor_is_chosen_when_only_one_offers_the_service(db):
-    p = run(db, lambda p, c: prepare_booking(p, c, "ultrasound", None, d(14), "13:00",
-                                             "Asha Rao", ASHA))  # fmt: skip
-    assert "Ultrasound with Dr. Rohan Mehta" in p.readback
+def test_a_booking_read_back_has_everything_but_never_the_fee(db):
+    async def fn(p, clinic):
+        return await prepare_booking(
+            p, clinic, "dental", "joshi", MON, "11:15", "Asha Rao", ASHA, NOW
+        )
+
+    pending = run(db, fn)
+    assert pending.readback == (
+        "Dental consultation with Dr. Priya Joshi on Monday 6 January at 11:15 AM for Asha Rao, "
+        "phone number 9 8 7 6 5 4 3 2 1 0")  # fmt: skip
+    assert "rupees" not in pending.readback and "500" not in pending.readback
+    assert pending.phone == "+919876543210"  # normalized, never the spoken form
 
 
-def test_the_only_doctor_free_at_that_time_is_chosen_without_asking(db):
-    p = run(db, lambda p, c: prepare_booking(p, c, "blood test", None, d(21), "10:00",
-                                             "Asha Rao", ASHA))  # fmt: skip
-    assert "Blood Test with Dr. Anita Sharma" in p.readback  # Dr. Nair works evenings only
+def test_with_no_doctor_named_the_only_doctor_free_at_that_time_is_chosen(db):
+    async def fn(p, clinic):
+        morning = await prepare_booking(p, clinic, "Dental", None, MON, "11:00", "A", ASHA, NOW)
+        evening = await prepare_booking(p, clinic, "Dental", None, MON, "6 pm", "A", ASHA, NOW)
+        skin = await prepare_booking(p, clinic, "Skin", None, MON, "12:30", "A", ASHA, NOW)
+        return morning.readback, evening.readback, skin.readback
+
+    morning, evening, skin = run(db, fn)
+    assert "Dr. Priya Joshi" in morning and "Dr. Rohan Sharma" in evening
+    assert "Dr. Ananya Singh" in skin
 
 
-def test_the_caller_is_asked_which_doctor_when_several_are_free_at_that_time(db, monkeypatch):
-    from tools import actions
-    from tools.booking import Slot
+def test_a_doctor_of_another_specialty_is_refused_by_name(db):
+    async def fn(p, clinic):
+        await prepare_booking(p, clinic, "Hair", "Dr. Singh", MON, "18:00", "A", ASHA, NOW)
 
-    async def both_free(db, service_id, day, practitioner_id=None, earliest=None, **kw):
-        at = datetime(2031, 1, 14, 3, 30, tzinfo=UTC)  # 9:00 AM in clinic time
-        return [Slot(1, "Dr. Anita Sharma", at, at), Slot(3, "Dr. Priya Nair", at, at)]
-
-    monkeypatch.setattr(actions, "find_free_slots", both_free)  # seed shifts never overlap
-    with pytest.raises(ValueError, match="Which doctor.*Dr. Anita Sharma, Dr. Priya Nair"):
-        run(db, lambda p, c: prepare_booking(p, c, "consultation", None, d(14), "09:00",
-                                             "Asha Rao", ASHA))  # fmt: skip
+    with pytest.raises(ValueError, match="Dr. Ananya Singh is a Skin doctor, not Hair.*Varun"):
+        run(db, fn)
 
 
-def test_nobody_free_at_that_time_hears_the_nearest_free_times(db):
-    with pytest.raises(ValueError, match="at 7:30 AM .* is not free. Nearest free times"):
-        run(db, lambda p, c: prepare_booking(p, c, "consultation", None, d(14), "07:30",
-                                             "Asha Rao", ASHA))  # fmt: skip
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (("Dental", None, jan(12), "11:00"), "closed_sunday"),
+        (("Dental", None, MON, "3 pm"), "lunch_break_14_to_17"),
+        (("Dental", None, MON, "8 am"), "outside_clinic_hours"),
+        (("Hair", None, MON, "11:00"), "service_unavailable_in_shift"),
+        (("Dental", "Rohan", MON, "11:00"), "doctor_not_in_shift"),
+        (("Dental", None, MON, "11:10"), "not_on_15_minute_grid"),
+        (("Dental", None, jan(1), "11:00"), "date_in_past"),
+    ],
+)  # fmt: skip
+def test_an_unavailable_request_explains_why_with_options_and_saves_nothing(db, args, code):
+    async def fn(p, clinic):
+        spec, doctor, day, at = args
+        await prepare_booking(p, clinic, spec, doctor, day, at, "Asha", ASHA, NOW)
+
+    with pytest.raises(ValueError, match=f"Result: {code}") as err:
+        run(db, fn)
+    assert "Nearest options" in str(err.value) and "Offer these" in str(err.value)
+
+
+def test_bad_phone_and_missing_name_are_asked_for_again(db):
+    async def fn(p, clinic):
+        with pytest.raises(ValueError, match="phone number is not valid"):
+            await prepare_booking(p, clinic, "Dental", "Joshi", MON, "11:00", "A", "123", NOW)
+        with pytest.raises(ValueError, match="name is needed"):
+            await prepare_booking(p, clinic, "Dental", "Joshi", MON, "11:00", " ", ASHA, NOW)
+
+    run(db, fn)
+
+
+def test_execute_books_and_the_outcome_speaks_the_code_only_after_a_verified_write(db):
+    async def fn(p, clinic):
+        out = await booked(p, clinic)
+        row = await p.fetchrow("SELECT booking_code, quoted_fee_inr FROM appointments")
+        return out, row
+
+    out, row = run(db, fn)
+    assert out.done and out.text.startswith(
+        "Confirmed: the appointment is booked. Booking code M R C"
+    )
+    assert (
+        out.text.endswith(spoken_code(row["booking_code"]) + ".") and row["quoted_fee_inr"] == 500
+    )
+
+
+def test_a_slot_taken_between_read_back_and_yes_is_reported_with_options(db):
+    async def fn(p, clinic):
+        mine = await prepare_booking(p, clinic, "Dental", "Joshi", MON, "11:00", "A", ASHA, NOW)
+        await booked(p, clinic, phone=BALA, name="Bala")  # someone else says yes first
+        return await execute(p, clinic, mine, NOW)
+
+    out = run(db, fn)
+    assert out.done and "that time was just taken" in out.text and "Nearest options" in out.text
+    assert "Confirmed" not in out.text
+
+
+def test_cancel_by_booking_code_needs_the_right_phone(db):
+    async def fn(p, clinic):
+        await booked(p, clinic)
+        code = await p.fetchval("SELECT booking_code FROM appointments")
+        with pytest.raises(ValueError, match="No booked appointment matches"):
+            await prepare_cancel(p, clinic, code, BALA)  # someone else's phone
+        pending = await prepare_cancel(p, clinic, code.lower(), ASHA)
+        return pending, await execute(p, clinic, pending, NOW), await p.fetchval(
+            "SELECT status FROM appointments")  # fmt: skip
+
+    pending, out, status = run(db, fn)
+    assert pending.readback.startswith(
+        "cancel the Dental consultation with Dr. Priya Joshi on Monday"
+    )
+    assert out.text.startswith("Confirmed: the appointment is cancelled") and status == "cancelled"
+
+
+def test_reschedule_reads_back_the_move_and_keeps_the_old_row_linked(db):
+    async def fn(p, clinic):
+        await booked(p, clinic)
+        code = await p.fetchval("SELECT booking_code FROM appointments")
+        pending = await prepare_reschedule(p, clinic, code, ASHA, TUE, "10:30", None, NOW)
+        out = await execute(p, clinic, pending, NOW)
+        rows = await p.fetch("SELECT status, rescheduled_from_id FROM appointments ORDER BY id")
+        return pending, out, rows
+
+    pending, out, rows = run(db, fn)
+    assert pending.readback == (
+        "move the Dental consultation from Monday 6 January at 11:00 AM to Dr. Priya Joshi on "
+        "Tuesday 7 January at 10:30 AM, for phone number 9 8 7 6 5 4 3 2 1 0")  # fmt: skip
+    assert out.text.startswith("Confirmed: the appointment is moved. Booking code M R C")
+    assert [r["status"] for r in rows] == ["rescheduled", "booked"]
+    assert rows[1]["rescheduled_from_id"] is not None
+
+
+def test_reschedule_to_another_specialty_or_the_same_time_is_refused(db):
+    async def fn(p, clinic):
+        await booked(p, clinic)
+        code = await p.fetchval("SELECT booking_code FROM appointments")
+        with pytest.raises(
+            ValueError, match="This is a Dental appointment; Dr. Ananya Singh is Skin"
+        ):
+            await prepare_reschedule(p, clinic, code, ASHA, MON, "18:00", "Singh", NOW)
+        with pytest.raises(ValueError, match="already at that time"):
+            await prepare_reschedule(p, clinic, code, ASHA, MON, "11:00", None, NOW)
+
+    run(db, fn)
+
+
+def test_a_lost_connection_keeps_the_action_pending_and_the_retry_cannot_double_book(db):
+    async def fn(p, clinic):
+        pending = await prepare_booking(p, clinic, "Dental", "Joshi", MON, "11:00", "A", ASHA, NOW)
+        flaky = FakePool(db["schema"], fail_first=1)
+        first = await execute(flaky, clinic, pending, NOW)
+        second = await execute(flaky, clinic, pending, NOW)
+        again = await execute(flaky, clinic, pending, NOW)  # a third identical attempt
+        rows = await p.fetchval("SELECT count(*) FROM appointments")
+        await flaky.close()
+        return first, second, again, rows
+
+    first, second, again, rows = run(db, fn)
+    assert first.text == UNKNOWN_OUTCOME and not first.done
+    assert second.done and second.text.startswith("Confirmed")
+    assert again.text.startswith("Confirmed") and rows == 1  # the same booking, never a second
+
+
+def test_after_three_failed_attempts_it_gives_up_plainly(db):
+    async def fn(p, clinic):
+        pending = await prepare_booking(p, clinic, "Dental", "Joshi", MON, "11:00", "A", ASHA, NOW)
+        dead = FakePool(db["schema"], fail_always=True)
+        outs = [await execute(dead, clinic, pending, NOW) for _ in range(3)]
+        return outs, await p.fetchval("SELECT count(*) FROM appointments")
+
+    outs, rows = run(db, fn)
+    assert [o.done for o in outs] == [False, False, True] and outs[2].text == GAVE_UP and rows == 0
+
+
+def test_a_pending_action_expires_and_needs_a_delivered_read_back():
+    class Speech:
+        def __init__(self, done, interrupted):
+            self._d, self.interrupted = done, interrupted
+
+        def done(self):
+            return self._d
+
+    p = PendingAction("book", "x", "+919876543210", 1, MON, time(11))
+    assert not p.delivered()  # nothing was spoken yet
+    p.speech = Speech(True, False)
+    assert p.delivered()
+    p.speech = Speech(True, True)
+    assert not p.delivered()  # the caller cut it off: a "yes" must not count
+    assert not p.expired(p.created + 89) and p.expired(p.created + 91)

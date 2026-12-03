@@ -6,10 +6,10 @@ construction, what gets written. Nothing here claims success unless the database
 
 import time as clock
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, time
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
+from tools.availability import diagnose, spoken_slots
 from tools.booking import (
     DB_ERRORS,
     DB_TIMEOUT_S,
@@ -17,31 +17,32 @@ from tools.booking import (
     CancelResult,
     book,
     cancel,
-    find_free_slots,
+    find_appointments,
     reschedule,
 )
 from tools.keys import normalize_phone
-from tools.lookup import Clinic, availability_text, parse_time, resolve, say_date, say_time
+from tools.lookup import (
+    Clinic,
+    parse_time,
+    resolve_doctor,
+    resolve_specialty,
+    say_date,
+    say_time,
+)
 
 PENDING_TTL_S = 90  # a read-back older than this is stale: the caller may have moved on
 MAX_ATTEMPTS = 3  # identical retries after an "unknown outcome" error
 
-GET_APPT_SQL = """
-SELECT a.service_id, a.practitioner_id, a.start_time, s.name AS service, p.name AS practitioner
-FROM appointments a
-JOIN services s ON s.id = a.service_id
-JOIN practitioners p ON p.id = a.practitioner_id
-WHERE a.id = $1 AND a.patient_phone = $2 AND a.status = 'booked'
-"""
 # Codes from booking.py mapped to plain words the model can speak. Anything else: generic.
 REASONS = {
-    "bad_phone": "that phone number is not valid",
+    "bad_phone": "that phone number or booking code is not valid",
     "missing_name": "the patient's name is missing",
-    "bad_time": "that time was not understood",
-    "not_a_valid_slot": "that time is no longer available",
+    "not_a_valid_slot": "that time is not a bookable slot",
     "not_found": "no matching booked appointment was found",
     "same_slot": "the appointment is already at that time",
-    "unknown_service": "that service does not exist",
+    "unknown_doctor": "that doctor does not exist",
+    "patient_double_booked": "this patient already has an appointment at that time",
+    "slot_already_booked": "that time was just taken",
 }
 UNKNOWN_OUTCOME = (
     "I could not confirm whether it went through. Do NOT say it is done. Tell the caller "
@@ -57,12 +58,12 @@ GAVE_UP = (
 class PendingAction:
     kind: Literal["book", "cancel", "reschedule"]
     readback: str  # exactly what the caller hears before saying yes
-    phone: str  # normalized E.164; never logged
-    service_id: int | None = None
-    practitioner_id: int | None = None
-    start: datetime | None = None
+    phone: str  # normalized +91XXXXXXXXXX; never logged
+    doctor_id: int | None = None
+    day: date | None = None
+    start: time | None = None
     patient_name: str = ""
-    appointment_id: int | None = None
+    booking_code: str | None = None  # the appointment to cancel or move
     created: float = field(default_factory=clock.monotonic)
     attempts: int = 0
     speech: Any = None  # the SpeechHandle that read this action back to the caller
@@ -86,6 +87,11 @@ def spoken_phone(phone: str) -> str:
     return " ".join(phone[3:] if phone.startswith("+91") else phone[1:])
 
 
+def spoken_code(code: str) -> str:
+    """MRC-4821 -> "M R C 4 8 2 1": the caller can write it down."""
+    return " ".join(c for c in code if c.isalnum())
+
+
 def good_phone(raw: str) -> str:
     try:
         return normalize_phone(raw)
@@ -93,115 +99,113 @@ def good_phone(raw: str) -> str:
         raise ValueError("That phone number is not valid. Ask the caller to repeat it.") from None
 
 
-async def _require_free(db, clinic, service, doctor, day, start, now) -> None:
-    """Courtesy check so the caller hears about a taken slot early. book() stays the authority."""
-    svc_id = clinic.services[service][0]
-    doc_id = clinic.doctors[doctor][0]
-    free = await find_free_slots(db, svc_id, day, doc_id, earliest=now)
-    if start not in {s.start for s in free}:
-        alternatives = await availability_text(db, clinic, service, day, doctor, now)
-        raise ValueError(f"{doctor} is not free for {service} at {say_time(start)}. {alternatives}")
-
-
-async def _only_doctor_free(db, clinic, svc, day, start, at_time, now) -> str:
-    """The one doctor who offers `svc` AND is free at `start`; otherwise ask the caller.
-    Asking "Dr. Sharma or Dr. Nair?" for 9 AM is wrong when Dr. Nair works evenings only."""
-    options = clinic.offers.get(svc, ())
-    if len(options) > 1:
-        free = await find_free_slots(db, clinic.services[svc][0], day, earliest=now)
-        at_start = {s.practitioner_name for s in free if s.start == start}
-        options = [o for o in options if o in at_start]
-        if not options:  # nobody free then: the caller hears the nearest free times instead
-            raise ValueError(await availability_text(db, clinic, svc, day, None, now, at_time))
-    if len(options) != 1:
-        names = ", ".join(options) or "nobody"
-        raise ValueError(f"Which doctor? At {say_time(start)}, {svc} is free with: {names}.")
-    return options[0]
+async def _pick_doctor(db, clinic, spec, day, start, now):
+    """The one doctor of `spec` free at `start`. Nobody free: the structured reason and the
+    nearest options (ValueError). Several free: ask the caller."""
+    av = await diagnose(db, clinic, day, start, spec, None, now)
+    if not av.ok:
+        raise ValueError(av.text())
+    names = sorted({s.doctor for s in av.slots})
+    if len(names) != 1:
+        raise ValueError(f"Which doctor? At {say_time(start)}, {spec} is free with: "
+                         f"{', '.join(names)}.")  # fmt: skip
+    return clinic.doctors[names[0]]
 
 
 async def prepare_booking(
-    db, clinic: Clinic, service, doctor, day: date, at_time, patient_name, phone, now=None
+    db, clinic: Clinic, specialty, doctor, day: date, at_time, patient_name, phone, now=None
 ) -> PendingAction:
-    svc = resolve(clinic.services, service, "service")
-    tz = ZoneInfo(clinic.timezone)
-    start = datetime.combine(day, parse_time(at_time), tzinfo=tz)
-    if doctor:
-        doc = resolve(clinic.doctors, doctor, "doctor")
-    else:  # the caller did not name one: pick it only if the choice is unambiguous
-        doc = await _only_doctor_free(db, clinic, svc, day, start, at_time, now)
+    start = parse_time(at_time)
+    doc = resolve_doctor(clinic, doctor) if doctor else None
+    spec = doc.specialty if doc else resolve_specialty(clinic, specialty)
+    if doc and specialty and spec.lower() not in specialty.lower():
+        wanted = resolve_specialty(clinic, specialty)
+        names = ", ".join(d.name for d in clinic.doctors_in(wanted))
+        raise ValueError(f"{doc.name} is a {spec} doctor, not {wanted}. {wanted} doctors: {names}.")
     phone, name = good_phone(phone), patient_name.strip()
     if not name:
         raise ValueError("The patient's name is needed. Ask for it.")
-    await _require_free(db, clinic, svc, doc, day, start, now)
+    if doc is None:
+        doc = await _pick_doctor(db, clinic, spec, day, start, now)
+    else:
+        av = await diagnose(db, clinic, day, start, spec, doc, now)
+        if not av.ok:
+            raise ValueError(av.text())
     readback = (
-        f"{svc} with {doc} on {say_date(day)} at {say_time(start)} for {name}, "
-        f"phone number {spoken_phone(phone)}"
+        f"{spec} consultation with {doc.name} on {say_date(day)} at {say_time(start)} for "
+        f"{name}, phone number {spoken_phone(phone)}"
     )
-    return PendingAction("book", readback, phone, clinic.services[svc][0], clinic.doctors[doc][0],
-                         start, name)  # fmt: skip
+    return PendingAction("book", readback, phone, doc.id, day, start, name)
 
 
-async def _owned_appointment(db, clinic, appointment_id, phone):
-    """The caller's own booked appointment, or one message that fits wrong id AND wrong phone."""
-    row = await db.fetchrow(GET_APPT_SQL, appointment_id, phone, timeout=DB_TIMEOUT_S)
-    if row is None:
-        raise ValueError("No booked appointment matches that reference and phone number.")
-    return row, row["start_time"].astimezone(ZoneInfo(clinic.timezone))
+async def _owned(db, phone, code):
+    """The caller's own booked appointment, or one message that fits wrong code AND wrong phone."""
+    try:
+        found = await find_appointments(db, phone, None, code)
+    except ValueError:
+        found = []
+    if not found:
+        raise ValueError("No booked appointment matches that booking code and phone number.")
+    return found[0]
 
 
-async def prepare_cancel(db, clinic: Clinic, appointment_id: int, phone: str) -> PendingAction:
+async def prepare_cancel(db, clinic: Clinic, booking_code: str, phone: str) -> PendingAction:
     phone = good_phone(phone)
-    row, when = await _owned_appointment(db, clinic, appointment_id, phone)
+    appt = await _owned(db, phone, booking_code)
     readback = (
-        f"cancel the {row['service']} with {row['practitioner']} on {say_date(when.date())} "
-        f"at {say_time(when)}, for phone number {spoken_phone(phone)}"
+        f"cancel the {appt.specialty} consultation with {appt.doctor} on {say_date(appt.day)} "
+        f"at {say_time(appt.start)}, for phone number {spoken_phone(phone)}"
     )
-    return PendingAction("cancel", readback, phone, appointment_id=appointment_id)
+    return PendingAction("cancel", readback, phone, booking_code=appt.booking_code)
 
 
 async def prepare_reschedule(
-    db, clinic: Clinic, appointment_id, phone, day: date, at_time, doctor=None, now=None
+    db, clinic: Clinic, booking_code, phone, day: date, at_time, doctor=None, now=None
 ) -> PendingAction:
     phone = good_phone(phone)
-    row, old = await _owned_appointment(db, clinic, appointment_id, phone)
-    doc = resolve(clinic.doctors, doctor, "doctor") if doctor else row["practitioner"]
-    doc_id = clinic.doctors[doc][0]
-    start = datetime.combine(day, parse_time(at_time), tzinfo=ZoneInfo(clinic.timezone))
-    if doc_id == row["practitioner_id"] and start == row["start_time"]:
+    appt = await _owned(db, phone, booking_code)
+    start = parse_time(at_time)
+    doc = resolve_doctor(clinic, doctor) if doctor else clinic.doctors[appt.doctor]
+    if doc.specialty != appt.specialty:
+        raise ValueError(f"This is a {appt.specialty} appointment; {doc.name} is {doc.specialty}.")
+    if (doc.name, day, start) == (appt.doctor, appt.day, appt.start):
         raise ValueError("The appointment is already at that time.")
-    await _require_free(db, clinic, row["service"], doc, day, start, now)
+    av = await diagnose(db, clinic, day, start, doc.specialty, doc, now)
+    if not av.ok:
+        raise ValueError(av.text())
     readback = (
-        f"move the {row['service']} from {say_date(old.date())} at {say_time(old)} to "
-        f"{doc} on {say_date(day)} at {say_time(start)}, for phone number {spoken_phone(phone)}"
+        f"move the {appt.specialty} consultation from {say_date(appt.day)} at "
+        f"{say_time(appt.start)} to {doc.name} on {say_date(day)} at {say_time(start)}, "
+        f"for phone number {spoken_phone(phone)}"
     )
-    return PendingAction("reschedule", readback, phone, row["service_id"], doc_id, start,
-                         appointment_id=appointment_id)  # fmt: skip
+    return PendingAction("reschedule", readback, phone, doc.id, day, start,
+                         booking_code=appt.booking_code)  # fmt: skip
 
 
 def _outcome(r: BookResult | CancelResult, p: PendingAction, clinic: Clinic) -> Outcome:
     """Words for a finished request. 'Confirmed' appears only when the database returned an id."""
     if r.status in ("booked", "cancelled"):
         done = {"book": "booked", "cancel": "cancelled", "reschedule": "moved"}[p.kind]
-        ref = r.appointment_id
-        return Outcome(f"Confirmed: the appointment is {done}. Reference number {ref}.", True)
+        code = getattr(r, "booking_code", None)
+        tail = f" Booking code {spoken_code(code)}." if code else ""
+        return Outcome(f"Confirmed: the appointment is {done}.{tail}", True)
     if r.status == "already_cancelled":
         return Outcome("That appointment was already cancelled earlier.", True)
-    if r.status == "slot_taken":
-        tz = ZoneInfo(clinic.timezone)
-        alts = "; ".join(f"{a.practitioner_name} at {say_time(a.start.astimezone(tz))}"
-                         for a in r.alternatives)  # fmt: skip
-        return Outcome(f"That time was just taken. Nearby free times: {alts}.", True)
+    if r.status == "unavailable":
+        why = REASONS.get(r.reason, f"it is not available ({r.reason})")
+        alts = f" Nearest options: {spoken_slots(r.alternatives)}." if r.alternatives else ""
+        return Outcome(f"It could not be done: {why}. {r.detail}{alts}".replace("  ", " "), True)
     why = REASONS.get(r.reason, "the request was not valid")
     return Outcome(f"It could not be done: {why}.", True)
 
 
-async def _run(conn, p: PendingAction, now) -> BookResult | CancelResult:
+async def _run(conn, clinic, p: PendingAction, now) -> BookResult | CancelResult:
     if p.kind == "book":
-        return await book(conn, p.service_id, p.practitioner_id, p.start, p.patient_name, p.phone,
-                          now)  # fmt: skip
+        return await book(conn, clinic, p.doctor_id, p.day, p.start, p.patient_name, p.phone, now)
     if p.kind == "cancel":
-        return await cancel(conn, p.appointment_id, p.phone)
-    return await reschedule(conn, p.appointment_id, p.phone, p.start, p.practitioner_id, now)
+        return await cancel(conn, p.booking_code, p.phone)
+    return await reschedule(conn, clinic, p.booking_code, p.phone, p.day, p.start, p.doctor_id,
+                            now)  # fmt: skip
 
 
 async def execute(pool, clinic: Clinic, p: PendingAction, now=None) -> Outcome:
@@ -210,7 +214,7 @@ async def execute(pool, clinic: Clinic, p: PendingAction, now=None) -> Outcome:
     p.attempts += 1
     try:
         async with pool.acquire(timeout=DB_TIMEOUT_S) as conn:
-            result = await _run(conn, p, now)
+            result = await _run(conn, clinic, p, now)
     except (TimeoutError, *DB_ERRORS):
         result = None  # could not even reach the database
     if result is None or result.status == "error":

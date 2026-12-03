@@ -1,0 +1,119 @@
+"""The clinic as data: doctors, fees, conditions and hours loaded from the database, plus the
+small helpers that turn dates and times into spoken words. No LiveKit imports."""
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time
+
+import asyncpg
+
+DB_TIMEOUT_S = 3.0  # per-query timeout; asyncpg cancels the query on the server too
+SLOT_MINUTES = 15  # one consultation; the same number is in the appointments CHECK constraints
+DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def say_date(d: date) -> str:
+    return f"{d:%A} {d.day} {d:%B}"
+
+
+def say_time(t: datetime | time) -> str:
+    return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
+
+
+@dataclass(frozen=True)
+class Doctor:
+    id: int
+    name: str
+    specialty: str
+    fee: int  # rupees, flat per visit
+    conditions: tuple[str, ...] = ()
+    pronouns: str = ""
+    qualifications: str = ""
+    hours: str = ""  # "Monday to Saturday, 10:00 AM to 2:00 PM"
+
+
+@dataclass(frozen=True)
+class Clinic:
+    id: int
+    name: str
+    timezone: str
+    doctors: dict[str, Doctor]  # display name -> Doctor
+    policy_note: str = ""
+    window_days: int = 30  # the farthest day a caller may book
+    min_lead_minutes: int = 15  # a slot must start at least this long from now
+
+    @property
+    def specialties(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(d.specialty for d in self.doctors.values()))
+
+    def doctors_in(self, specialty: str) -> list[Doctor]:
+        return [d for d in self.doctors.values() if d.specialty == specialty]
+
+    def by_id(self, doctor_id: int) -> Doctor:
+        return next(d for d in self.doctors.values() if d.id == doctor_id)
+
+
+def weekly_hours(rows) -> dict[str, str]:
+    """Working hours per doctor in words: "Monday to Saturday, 8:00 AM to 11:00 AM". Windows on
+    the same days are joined: "Monday to Saturday, 12:00 PM to 2:00 PM and 5:00 PM to 8:00 PM"."""
+    days_of: dict[str, dict[tuple, list[int]]] = {}
+    for r in rows:
+        key = (r["start_time"], r["end_time"])
+        days_of.setdefault(r["doctor"], {}).setdefault(key, []).append(r["weekday"])
+    out = {}
+    for doctor, by_span in days_of.items():
+        by_days: dict[tuple, list[str]] = {}
+        for (start, end), days in by_span.items():
+            span = f"{say_time(start)} to {say_time(end)}"
+            by_days.setdefault(tuple(sorted(days)), []).append(span)
+        parts = []
+        for days, times in by_days.items():
+            consecutive = list(days) == list(range(days[0], days[-1] + 1))
+            if consecutive and len(days) > 2:
+                when = f"{DAY_NAMES[days[0]]} to {DAY_NAMES[days[-1]]}"
+            else:
+                when = ", ".join(DAY_NAMES[d] for d in days)
+            parts.append(f"{when}, {' and '.join(times)}")
+        out[doctor] = "; ".join(parts)
+    return out
+
+
+async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
+    """The first clinic and its doctors. All of it is data, none of it is code."""
+    c = await db.fetchrow("SELECT * FROM clinics ORDER BY id LIMIT 1", timeout=DB_TIMEOUT_S)
+    if c is None:
+        raise RuntimeError("no clinic in the database; run the seed script")
+    docs = await db.fetch(
+        "SELECT * FROM doctors WHERE clinic_id = $1 ORDER BY id", c["id"], timeout=DB_TIMEOUT_S
+    )
+    hours = await db.fetch(
+        "SELECT d.name AS doctor, s.weekday, s.start_time, s.end_time FROM doctor_schedules s"
+        " JOIN doctors d ON d.id = s.doctor_id WHERE d.clinic_id = $1"
+        " ORDER BY d.id, s.start_time, s.weekday", c["id"], timeout=DB_TIMEOUT_S,
+    )  # fmt: skip
+    words = weekly_hours(hours)
+    return Clinic(
+        c["id"], c["name"], c["timezone"],
+        {r["name"]: Doctor(r["id"], r["name"], r["specialty"], r["consultation_fee_inr"],
+                           tuple(r["treated_conditions"]), r["pronouns"] or "",
+                           r["qualifications"] or "", words.get(r["name"], ""))
+         for r in docs},
+        c["policy_note"] or "", c["window_days"], c["min_lead_minutes"],
+    )  # fmt: skip
+
+
+def route_condition(clinic: Clinic, said: str) -> tuple[str | None, list[str]]:
+    """Which specialty treats what the caller described? Deterministic: the specialty whose
+    condition tags match the most words wins; a tie, or no match, returns (None, specialties
+    that matched) so the agent asks instead of guessing."""
+    text = " " + re.sub(r"[^a-z0-9 ]+", " ", said.lower()) + " "
+    score: dict[str, int] = {}
+    for d in clinic.doctors.values():
+        for tag in d.conditions:
+            if f" {tag.lower()} " in text:
+                score[d.specialty] = max(score.get(d.specialty, 0), len(tag))
+    if not score:
+        return None, []
+    best = max(score.values())
+    winners = [s for s, v in score.items() if v == best]
+    return (winners[0] if len(winners) == 1 else None), sorted(score)

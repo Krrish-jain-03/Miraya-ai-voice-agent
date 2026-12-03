@@ -3,58 +3,29 @@
     {
       "name": "Miraya Clinic",
       "timezone": "Asia/Kolkata",
-      "slot_step_minutes": 15,
+      "window_days": 30,
+      "min_lead_minutes": 15,
       "policy_note": "A multispeciality OPD for dental, skin and hair. Every booking is a 15-minute consultation with a flat fee, the same on every visit. Procedures such as root canal, scaling, peels, PRP and laser cannot be booked by phone: the caller books a consultation first and the doctor plans the procedure there. The clinic is closed on Sundays.",
-      "services": [
-        {
-          "name": "Dental Consultation",
-          "duration_minutes": 15,
-          "fee_inr": 500,
-          "conditions": [
-            "toothache",
-            "cavity",
-            "root canal consult",
-            "scaling",
-            "gum pain",
-            "braces",
-            "dental checkup"
-          ]
-        },
-        {
-          "name": "Skin Consultation",
-          "duration_minutes": 15,
-          "fee_inr": 400,
-          "conditions": [
-            "acne",
-            "rash",
-            "pigmentation",
-            "eczema",
-            "skin allergy",
-            "fungal infection"
-          ]
-        },
-        {
-          "name": "Hair Consultation",
-          "duration_minutes": 15,
-          "fee_inr": 300,
-          "conditions": [
-            "hair fall",
-            "dandruff",
-            "itchy scalp",
-            "alopecia",
-            "thinning hair",
-            "PRP consult"
-          ]
-        }
-      ],
-      "practitioners": [
+      "doctors": [
         {
           "name": "Dr. Priya Joshi",
           "specialty": "Dental",
           "qualifications": "BDS, MDS",
           "pronouns": "she/her",
-          "services": [
-            "Dental Consultation"
+          "consultation_fee_inr": 500,
+          "treated_conditions": [
+            "toothache",
+            "tooth pain",
+            "cavity",
+            "root canal consult",
+            "scaling",
+            "gum pain",
+            "bleeding gums",
+            "braces",
+            "dental checkup",
+            "teeth cleaning",
+            "gum bleeding",
+            "gums bleeding"
           ],
           "hours": [
             {
@@ -76,8 +47,20 @@
           "specialty": "Dental",
           "qualifications": "BDS, MDS",
           "pronouns": "he/him",
-          "services": [
-            "Dental Consultation"
+          "consultation_fee_inr": 500,
+          "treated_conditions": [
+            "toothache",
+            "tooth pain",
+            "cavity",
+            "root canal consult",
+            "scaling",
+            "gum pain",
+            "bleeding gums",
+            "braces",
+            "dental checkup",
+            "teeth cleaning",
+            "gum bleeding",
+            "gums bleeding"
           ],
           "hours": [
             {
@@ -99,8 +82,18 @@
           "specialty": "Skin",
           "qualifications": "MBBS, MD",
           "pronouns": "she/her",
-          "services": [
-            "Skin Consultation"
+          "consultation_fee_inr": 400,
+          "treated_conditions": [
+            "acne",
+            "pimples",
+            "facial acne",
+            "rash",
+            "skin rash",
+            "pigmentation",
+            "eczema",
+            "skin allergy",
+            "fungal infection",
+            "itchy skin"
           ],
           "hours": [
             {
@@ -134,8 +127,18 @@
           "specialty": "Hair",
           "qualifications": "MBBS, MD",
           "pronouns": "he/him",
-          "services": [
-            "Hair Consultation"
+          "consultation_fee_inr": 300,
+          "treated_conditions": [
+            "hair fall",
+            "hair loss",
+            "dandruff",
+            "itchy scalp",
+            "scalp itching",
+            "alopecia",
+            "thinning hair",
+            "hair thinning",
+            "bald patches",
+            "PRP consult"
           ],
           "hours": [
             {
@@ -151,6 +154,13 @@
               "end": "20:00"
             }
           ]
+        }
+      ],
+      "exceptions": [
+        {
+          "doctor": null,
+          "date": "2026-12-25",
+          "reason": "Christmas Day, clinic closed"
         }
       ]
     }

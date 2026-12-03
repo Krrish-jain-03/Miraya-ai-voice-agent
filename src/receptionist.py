@@ -24,12 +24,14 @@ from livekit.plugins import groq
 from db.migrate import clean_url
 from tools import actions
 from tools.booking import DB_ERRORS
+from tools.clinic import SLOT_MINUTES
 from tools.lookup import (
     Clinic,
     appointments_text,
     availability_text,
     load_clinic,
     parse_day,
+    route_condition,
     say_date,
 )
 
@@ -48,26 +50,28 @@ BASE_INSTRUCTIONS = (
     "a date or time format. Never change or round a time the caller gave. Never guess "
     "availability: use check_availability, and pass at_time when the caller named a time (its "
     "listed times are only samples, never the full list). "
-    "BOOKING: as soon as you know the service and the day, call check_availability for that "
-    "day before asking anything else, so you never ask for a time on a day with nothing free. "
-    "Then collect the time, the patient's name and phone number (a doctor only if the caller "
-    "names one), and call prepare_booking. If the caller already named a service, use it. "
-    "If they describe a condition, pick the service whose list below mentions it; a procedure "
-    "(root canal, scaling, peel, PRP, laser) is never booked, so offer that department's "
-    "consultation instead. "
-    "To cancel or move: ask only for the phone number and the day, call "
-    "find_my_appointments, then prepare_cancel or prepare_reschedule. Never ask the caller to "
+    "BOOKING: every booking is a consultation with one specialty (Dental, Skin or Hair). If "
+    "the caller describes a condition, call find_doctor_for with it: it names the specialty, "
+    "never guess one. A procedure (root canal, scaling, peel, PRP, laser) is never booked, so "
+    "offer that specialty's consultation instead. As soon as you know the specialty and the "
+    "day, call check_availability before asking anything else; it returns a result code and "
+    "the nearest options, so say why a time is not available and offer those options. Then "
+    "collect the time, the patient's name and phone number (a doctor only if the caller names "
+    "one), and call prepare_booking. "
+    "To cancel or move: ask only for the phone number and the day (or the booking code), "
+    "call find_my_appointments, then prepare_cancel or prepare_reschedule with the booking "
+    "code. Never ask the caller to "
     "confirm a booking, cancellation or move yourself: the prepare tool does that. "
     "A prepare tool speaks the read-back itself, so say nothing after it and wait for the caller. "
     "If the caller corrects anything, call the prepare tool again with the corrected details; "
     "never restate details yourself. Only after a clear yes to the read-back call "
     "confirm_pending. If they say no or never mind, call discard_pending. "
     "Say booked, cancelled or moved only after confirm_pending reports Confirmed; if it reports "
-    "a problem, tell the caller exactly that. Never read an id aloud; you may say the reference "
-    "number after a confirmed change. When the caller says they need nothing else, says "
-    "goodbye or asks you to end the call, call end_call and write no words; never say goodbye "
-    "yourself. "
-    "OTHER QUESTIONS: answer from the clinic facts below (services, fees, doctors, working "
+    "a problem, tell the caller exactly that. After a confirmed booking or move, "
+    "say the booking code it gives, digit by digit. When the caller says they need nothing "
+    "else, says goodbye or asks you to end the call, call end_call and write no words; never "
+    "say goodbye yourself. "
+    "OTHER QUESTIONS: answer from the clinic facts below (specialties, fees, doctors, working "
     "hours, clinic rules) and your tools (check_availability for free times); after a check, "
     "tell the caller the result first. Answer the part you can. For anything else (insurance, "
     "reports, medical advice) say exactly: 'I don't have that information, but the clinic's "
@@ -179,19 +183,17 @@ async def open_call() -> tuple[asyncpg.Pool, Clinic]:
 def prompt_block(clinic: Clinic, today: date) -> str:
     """Clinic facts and today's date. Resolving 'monday' or 'the 15th' is done by code, not here."""
     lines = []
-    for svc, (_, minutes) in clinic.services.items():
-        fee = clinic.fees.get(svc)
-        head = f"{svc} ({minutes} min" + (f", {fee} rupees" if fee is not None else "") + ")"
-        if tags := clinic.conditions.get(svc):
-            head += f" for {', '.join(tags)}"
+    for spec in clinic.specialties:
+        docs = clinic.doctors_in(spec)
+        tags = dict.fromkeys(t for d in docs for t in d.conditions)  # the union, in order
         who = "; ".join(
-            f"{d}" + (f" ({clinic.pronouns[d]})" if d in clinic.pronouns else "")
-            + (f" works {clinic.hours[d]}" if d in clinic.hours else "")
-            for d in clinic.offers.get(svc, ())
+            f"{d.name}" + (f" ({d.pronouns})" if d.pronouns else "")
+            + f", {d.fee} rupees" + (f", works {d.hours}" if d.hours else "")
+            for d in docs
         )
-        lines.append(f"{head}: {who or 'no doctor'}")
+        lines.append(f"{spec} consultation ({SLOT_MINUTES} min) for {', '.join(tags)}: {who}")
     note = f" {clinic.policy_note}" if clinic.policy_note else ""
-    return (f"Clinic: {clinic.name}.{note} Services: {' | '.join(lines)}. "
+    return (f"Clinic: {clinic.name}.{note} Specialties: {' | '.join(lines)}. "
             f"Today is {say_date(today)} {today.year}.")  # fmt: skip
 
 
@@ -427,67 +429,97 @@ class Receptionist(Agent):
         return Agent.default.tts_node(self, cleaned(), model_settings)
 
     @function_tool
+    async def find_doctor_for(self, ctx: RunContext[CallState], condition: str) -> str:
+        """Which specialty treats what the caller described (toothache, acne, hair fall...).
+        condition: their words. Always use this to choose a specialty; never guess one."""
+        try:
+            _, clinic = await ctx.userdata.ready
+        except Exception:
+            raise ToolError("The schedule did not respond. Offer to try again.") from None
+        words = last_caller_words(ctx)  # the caller's own latest words decide, not a paraphrase
+        for said in (words, condition, caller_said(ctx)):
+            spec, matched = route_condition(clinic, said)
+            if spec or matched:
+                break
+        if spec:
+            docs = "; ".join(f"{d.name} works {d.hours}" for d in clinic.doctors_in(spec))
+            return f"This is {spec}. {spec} doctors: {docs}. Book a {spec} consultation."
+        if matched:
+            return f"That could be {' or '.join(matched)}. Ask the caller which one they mean."
+        return (f"No match. The specialties are {', '.join(clinic.specialties)}. Ask the caller "
+                "what the visit is for; do not guess.")
+
+    @function_tool
     async def check_availability(
         self,
         ctx: RunContext[CallState],
-        service: str,
+        specialty: str,
         day: str,
         doctor: str | None = None,
         at_time: str | None = None,
     ) -> str:
-        """Free times. service, day: as the caller said them. doctor: only if asked. at_time: a
-        time the caller named, to check it exactly (else you only get samples)."""
+        """Free times and, if not free, the reason and nearest options. specialty: Dental, Skin
+        or Hair. day: as the caller said. doctor: only if named. at_time: a time they named."""
         return await guarded(
             ctx,
             lambda p, c: availability_text(
-                p, c, service, parse_day(day, today_in(c)), doctor, at_time=at_time
+                p, c, specialty, parse_day(day, today_in(c)), doctor, at_time=at_time
             ),
         )
 
     @function_tool
-    async def find_my_appointments(self, ctx: RunContext[CallState], phone: str, day: str) -> str:
-        """The caller's booked appointments on one day. phone: digits the caller said.
-        day: as the caller said it."""
+    async def find_my_appointments(
+        self,
+        ctx: RunContext[CallState],
+        phone: str,
+        day: str | None = None,
+        booking_code: str | None = None,
+    ) -> str:
+        """The caller's booked appointments, by day and/or booking code. phone: digits the caller
+        said. day: as the caller said it."""
         require_heard_phone(ctx, phone)
         return await guarded(
-            ctx, lambda p, c: appointments_text(p, c, phone, parse_day(day, today_in(c)))
+            ctx,
+            lambda p, c: appointments_text(
+                p, c, phone, parse_day(day, today_in(c)) if day else None, booking_code
+            ),
         )
 
     @function_tool
     async def prepare_booking(
         self,
         ctx: RunContext[CallState],
-        service: str,
+        specialty: str,
         day: str,
         at_time: str,
         patient_name: str,
         phone: str,
         doctor: str | None = None,
     ) -> None:
-        """Step 1 of booking; saves nothing, speaks the read-back. Call only with service, day,
+        """Step 1 of booking; saves nothing, speaks the read-back. Call only with specialty, day,
         time, name and phone as the caller said them. doctor: only if the caller named one."""
         require_heard_phone(ctx, phone)
         doctor = heard_doctor(ctx, doctor)  # never a doctor the caller did not name
         await stage(
             ctx,
             lambda p, c: actions.prepare_booking(
-                p, c, service, doctor, parse_day(day, today_in(c)), at_time, patient_name, phone
+                p, c, specialty, doctor, parse_day(day, today_in(c)), at_time, patient_name, phone
             ),
         )
 
     @function_tool
     async def prepare_cancel(
-        self, ctx: RunContext[CallState], appointment_id: int, phone: str
+        self, ctx: RunContext[CallState], booking_code: str, phone: str
     ) -> None:
-        """Step 1 of cancelling; saves nothing, speaks the read-back. appointment_id: from lookup"""
+        """Step 1 of cancelling; saves nothing, speaks the read-back. booking_code: from lookup."""
         require_heard_phone(ctx, phone)
-        await stage(ctx, lambda p, c: actions.prepare_cancel(p, c, appointment_id, phone))
+        await stage(ctx, lambda p, c: actions.prepare_cancel(p, c, booking_code, phone))
 
     @function_tool
     async def prepare_reschedule(
         self,
         ctx: RunContext[CallState],
-        appointment_id: int,
+        booking_code: str,
         phone: str,
         day: str,
         at_time: str,
@@ -500,7 +532,7 @@ class Receptionist(Agent):
         await stage(
             ctx,
             lambda p, c: actions.prepare_reschedule(
-                p, c, appointment_id, phone, parse_day(day, today_in(c)), at_time, doctor
+                p, c, booking_code, phone, parse_day(day, today_in(c)), at_time, doctor
             ),
         )
 

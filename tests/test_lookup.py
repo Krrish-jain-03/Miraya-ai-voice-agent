@@ -1,25 +1,26 @@
-"""Clinic loading, name matching and spoken-text lookups (Turn 5a-i). No LLM, real database."""
+"""Clinic loading, name matching, what the caller said turned into dates, times and specialties,
+and the deterministic condition routing. No LLM, real database where it matters."""
 
-import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time
 
 import pytest
-from dbutil import seeded_schema, tx
+from dbutil import NOW, jan, run_db, seeded_schema
 
-from tools.booking import book
+from tools.clinic import route_condition, weekly_hours
 from tools.lookup import (
     appointments_text,
     availability_text,
-    load_clinic,
     parse_day,
+    parse_time,
     resolve,
+    resolve_doctor,
+    resolve_specialty,
     say_date,
     say_time,
 )
 
-IST = timezone(timedelta(hours=5, minutes=30))
-MONDAY, SUNDAY, SATURDAY = date(2031, 1, 6), date(2031, 1, 5), date(2031, 1, 4)
-SHARMA, CONSULT = "Dr. Anita Sharma", "General Consultation"
+JOSHI = "Dr. Priya Joshi"
+MONDAY = jan(6)
 
 
 @pytest.fixture(scope="module")
@@ -27,33 +28,37 @@ def db():
     yield from seeded_schema()
 
 
-def run(db, fn):
-    """Run fn(connection, clinic) inside the test schema."""
+def test_the_clinic_is_loaded_from_rows(db):
+    clinic = run_db(db, _clinic)
+    assert clinic.name == "Miraya Clinic" and clinic.timezone == "Asia/Kolkata"
+    assert (clinic.window_days, clinic.min_lead_minutes) == (30, 15)
+    assert clinic.specialties == ("Dental", "Skin", "Hair")
+    joshi = clinic.doctors[JOSHI]
+    assert (joshi.specialty, joshi.fee, joshi.pronouns) == ("Dental", 500, "she/her")
+    assert joshi.hours == "Monday to Saturday, 10:00 AM to 2:00 PM"
+    assert clinic.doctors["Dr. Ananya Singh"].hours == (
+        "Monday to Saturday, 12:00 PM to 2:00 PM and 5:00 PM to 8:00 PM"
+    )
+    assert {d.fee for d in clinic.doctors_in("Dental")} == {500}
+    assert clinic.doctors["Dr. Varun Kumar"].fee == 300
+    assert "Procedures" in clinic.policy_note and "closed on Sundays" in clinic.policy_note
 
-    async def go():
-        async with tx(db["schema"]) as c:
-            return await fn(c, await load_clinic(c))
 
-    return asyncio.run(go())
-
-
-async def clinic_only(c, clinic):
+async def _clinic(c, clinic):
     return clinic
-
-
-def test_clinic_is_loaded_from_rows(db):
-    clinic = run(db, clinic_only)
-    assert clinic.name == "Sunrise Diagnostic Centre" and clinic.timezone == "Asia/Kolkata"
-    assert clinic.services["Blood Test"][1] == 15
-    assert clinic.doctors[SHARMA][1] == "General Physician"
 
 
 @pytest.mark.parametrize(
     ("said", "expected"),
-    [("blood test", "Blood Test"), ("BLOOD", "Blood Test"), ("sharma", SHARMA), ("ecg", "ECG")],
+    [
+        ("joshi", JOSHI),
+        ("PRIYA", JOSHI),
+        ("dr. rohan sharma", "Dr. Rohan Sharma"),
+        ("singh", "Dr. Ananya Singh"),
+    ],
 )
 def test_resolve_matches_loosely(said, expected):
-    options = {"Blood Test": 1, "ECG": 2, "General Consultation": 3, SHARMA: 4, "Dr. Rohan": 5}
+    options = {JOSHI: 1, "Dr. Rohan Sharma": 2, "Dr. Ananya Singh": 3, "Dr. Varun Kumar": 4}
     assert resolve(options, said, "thing") == expected
 
 
@@ -98,90 +103,89 @@ def test_dates_and_times_are_spoken_naturally():
     assert say_date(MONDAY) == "Monday 6 January"
     spoken = [say_time(datetime(2031, 1, 6, h, m)) for h, m in [(0, 5), (9, 0), (12, 30), (18, 45)]]
     assert spoken == ["12:05 AM", "9:00 AM", "12:30 PM", "6:45 PM"]
+    assert say_time(time(17, 15)) == "5:15 PM"
 
 
-def test_availability_offers_a_few_spread_out_times(db):
-    text = run(db, lambda c, k: availability_text(c, k, "blood", MONDAY))
-    assert text.startswith("Free Blood Test times on Monday 6 January, for example:")
-    assert text.count(" at ") <= 5 and "8:00 AM" in text  # Sharma opens at 8
-    assert "Dr. Priya Nair" in text  # evening shift also offers blood tests
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [("10", time(10)), ("10 am", time(10)), ("5:30 pm", time(17, 30)), ("17:45", time(17, 45)),
+     ("12 pm", time(12)), ("12 am", time(0))],
+)  # fmt: skip
+def test_times_are_understood(said, expected):
+    assert parse_time(said) == expected
 
 
-def test_availability_can_be_limited_to_one_doctor(db):
-    text = run(db, lambda c, k: availability_text(c, k, CONSULT, MONDAY, "mehta"))
-    assert "Dr. Rohan Mehta" in text and "Sharma" not in text and "Nair" not in text
-
-
-def test_a_doctor_off_that_day_comes_with_the_others_free_that_day(db):
-    text = run(db, lambda c, k: availability_text(c, k, "blood test", SATURDAY, "nair"))
-    assert text.startswith("Dr. Priya Nair has no free Blood Test times on Saturday 4 January.")
-    assert "Other doctors are free that day, for example: Dr. Anita Sharma at 8:00 AM" in text
-    assert "The next day with free times is Monday 6 January" in text  # Nair: no Sundays
-
-
-def test_availability_when_nothing_is_free_or_input_is_unusable(db):
-    closed = run(db, lambda c, k: availability_text(c, k, CONSULT, SUNDAY))
-    assert closed.startswith("No free General Consultation times on Sunday 5 January.")
-    assert "do not ask for a time on Sunday 5 January" in closed
-    assert "The next day with free times is Monday 6 January" in closed  # Sunday is closed
-    with pytest.raises(ValueError, match="Valid services"):
-        run(db, lambda c, k: availability_text(c, k, "massage", MONDAY))
-    now = datetime(2031, 1, 10, tzinfo=IST)
-    with pytest.raises(ValueError, match="already passed"):
-        run(db, lambda c, k: availability_text(c, k, CONSULT, MONDAY, now=now))
-
-
-def test_appointments_text_shows_only_this_phones_bookings(db):
-    start = datetime(2031, 1, 13, 9, 0, tzinfo=IST)
-
-    async def go(c, k):
-        svc, doc = k.services[CONSULT][0], k.doctors[SHARMA][0]
-        r = await book(c, svc, doc, start, "Asha", "9876543210")
-        mine = await appointments_text(c, k, "98765 43210", date(2031, 1, 13))
-        other = await appointments_text(c, k, "9123456780", date(2031, 1, 13))
-        return r.appointment_id, mine, other
-
-    appt_id, mine, other = run(db, go)
-    assert mine == f"{CONSULT} with {SHARMA} at 9:00 AM (id {appt_id})"
-    assert other == "No booked appointments found for that number on Monday 13 January."
-
-
-def named(db, at_time, doctor="nair"):
-    return run(
-        db, lambda c, k: availability_text(c, k, "blood test", MONDAY, doctor, at_time=at_time)
-    )
-
-
-def test_a_named_time_gets_a_yes_or_no_not_just_samples(db):
-    assert named(db, "5:30 pm") == (
-        "Yes, Blood Test at 5:30 PM on Monday 6 January is free with Dr. Priya Nair."
-    )
-    # 5:32 is off the 5-minute grid, so it can never be booked: say so and offer real times
-    off = named(db, "5:32 pm")
-    assert off.startswith("Blood Test at 5:32 PM on Monday 6 January is not free. Nearest free")
-    assert off.count(" at ") == 4 and "Dr. Priya Nair at 5:30 PM" in off
-
-
-def test_a_named_time_nobody_works_is_not_free_with_the_closest_alternatives(db):
-    text = run(db, lambda c, k: availability_text(c, k, "blood test", MONDAY, at_time="3 am"))
-    assert "is not free" in text and "Dr. Anita Sharma at 8:00 AM" in text
+@pytest.mark.parametrize("said", ["", "noon-ish", "25:00", "10:75"])
+def test_unclear_times_ask_again_without_demanding_a_format(said):
     with pytest.raises(ValueError, match="could not understand that time"):
-        run(db, lambda c, k: availability_text(c, k, "blood test", MONDAY, at_time="banana"))
+        parse_time(said)
 
 
-def test_the_clinic_knows_which_doctors_offer_which_service(db):
-    clinic = run(db, clinic_only)
-    assert clinic.offers["Ultrasound"] == ("Dr. Rohan Mehta",)
-    assert set(clinic.offers["General Consultation"]) == {
-        "Dr. Anita Sharma", "Dr. Rohan Mehta", "Dr. Priya Nair"
-    }
+def test_a_specialty_is_found_from_loose_words(db):
+    clinic = run_db(db, _clinic)
+    assert [resolve_specialty(clinic, s) for s in
+            ("dental", "Dental Consultation", "a skin consultation", "HAIR")] == [
+        "Dental", "Dental", "Skin", "Hair"]  # fmt: skip
+    with pytest.raises(ValueError, match="Valid specialties: Dental, Skin, Hair"):
+        resolve_specialty(clinic, "cardiology")
+    assert resolve_doctor(clinic, "singh").name == "Dr. Ananya Singh"
+
+
+@pytest.mark.parametrize(
+    ("said", "specialty"),
+    [
+        ("I have a toothache", "Dental"), ("I have bleeding gums", "Dental"),
+        ("dandruff and itchy scalp", "Hair"), ("scalp itching since a month", "Hair"),
+        ("hair fall", "Hair"), ("I have acne on my face", "Skin"), ("facial acne", "Skin"),
+        ("a rash on my arm", "Skin"), ("skin allergy", "Skin"),
+        ("itchy scalp and a rash", "Hair"),  # the longer, more specific match wins
+        ("I need PRP", None), ("my knee hurts", None), ("", None),
+    ],
+)  # fmt: skip
+def test_conditions_are_routed_by_code_not_by_the_model(db, said, specialty):
+    clinic = run_db(db, _clinic)
+    assert route_condition(clinic, said)[0] == specialty
+
+
+def test_equal_matches_in_two_specialties_make_the_agent_ask_not_guess(db):
+    clinic = run_db(db, _clinic)
+    assert route_condition(clinic, "scaling and pimples") == (None, ["Dental", "Skin"])
+    assert route_condition(clinic, "acne and hair fall")[0] == "Hair"  # the longer match wins
+
+
+def test_the_spoken_availability_leads_with_a_result_code_and_never_guesses(db):
+    async def fn(c, clinic):
+        return (await availability_text(c, clinic, "Hair", MONDAY, None, NOW, "11:00 am"),
+                await availability_text(c, clinic, "Dental", MONDAY, None, NOW, "11:00 am"),
+                await availability_text(c, clinic, "Dental", MONDAY, "Dr. Rohan", NOW))  # fmt: skip
+
+    hair, dental, rohan = run_db(db, fn)
+    assert hair.startswith("Result: service_unavailable_in_shift.") and "5:00 PM" in hair
+    assert dental.startswith("Result: available.") and "Dr. Priya Joshi at 11:00 AM" in dental
+    assert rohan.startswith("Result: available.") and "Dr. Rohan Sharma at 5:00 PM" in rohan
+
+
+def test_appointments_text_names_the_booking_code_and_hides_other_phones(db):
+    from tools.booking import book
+
+    async def fn(c, clinic):
+        joshi = clinic.doctors[JOSHI]
+        r = await book(c, clinic, joshi.id, MONDAY, time(11, 0), "Asha", "9876500001", NOW)
+        return (
+            r.booking_code,
+            await appointments_text(c, clinic, "9876500001", MONDAY),
+            await appointments_text(c, clinic, "9876500002", MONDAY),
+            await appointments_text(c, clinic, "9876500001", None, r.booking_code.lower()),
+        )
+
+    code, mine, other, by_code = run_db(db, fn)
+    assert (
+        f"Dental with Dr. Priya Joshi on Monday 6 January at 11:00 AM (booking code {code})" == mine
+    )
+    assert other == "No booked appointments found for that phone number." and by_code == mine
 
 
 def test_working_hours_are_put_in_words():
-    from datetime import time
-
-    from tools.lookup import weekly_hours
-
     rows = [{"doctor": "Dr. A", "weekday": d, "start_time": time(8), "end_time": time(11)}
             for d in range(6)] + [
            {"doctor": "Dr. B", "weekday": d, "start_time": time(16), "end_time": time(19, 30)}

@@ -16,9 +16,8 @@ import statistics
 import sys
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -102,24 +101,23 @@ def fill(obj, tokens: dict[str, str]):
     return obj
 
 
-def when(clinic, day: str, at: str) -> datetime:
-    return datetime.combine(parse_day(day, today_in(clinic)), parse_time(at),
-                            tzinfo=ZoneInfo(clinic.timezone))  # fmt: skip
+def when(clinic, day: str, at: str) -> tuple:
+    return parse_day(day, today_in(clinic)), parse_time(at)
 
 
 async def final_rows(pool) -> set[tuple]:
     rows = await pool.fetch(
-        "SELECT a.status, a.start_time, s.name AS service, p.name AS doctor, a.patient_phone"
-        " FROM appointments a JOIN services s ON s.id = a.service_id"
-        " JOIN practitioners p ON p.id = a.practitioner_id"
+        "SELECT a.status, a.appointment_date, a.slot_start, d.specialty, d.name AS doctor,"
+        " p.phone FROM appointments a JOIN doctors d ON d.id = a.doctor_id"
+        " JOIN patients p ON p.id = a.patient_id"
     )
-    keys = ("status", "start_time", "service", "doctor", "patient_phone")
+    keys = ("status", "appointment_date", "slot_start", "specialty", "doctor", "phone")
     return {tuple(r[k] for k in keys) for r in rows}
 
 
 def expected_rows(clinic, spec: list[dict]) -> set[tuple]:
     return {
-        (e["status"], when(clinic, e["day"], e["time"]), e["service"], e["doctor"],
+        (e["status"], *when(clinic, e["day"], e["time"]), e["specialty"], e["doctor"],
          normalize_phone(e["phone"]))
         for e in spec
     }  # fmt: skip
@@ -127,9 +125,10 @@ def expected_rows(clinic, spec: list[dict]) -> set[tuple]:
 
 async def seed_appointments(pool, clinic, seeds: list[dict]) -> None:
     for s in seeds:
+        day, start = when(clinic, s["day"], s["time"])
         async with pool.acquire() as conn:
-            r = await book(conn, clinic.services[s["service"]][0], clinic.doctors[s["doctor"]][0],
-                           when(clinic, s["day"], s["time"]), s["name"], s["phone"])  # fmt: skip
+            r = await book(conn, clinic, clinic.doctors[s["doctor"]].id, day, start, s["name"],
+                           s["phone"])  # fmt: skip
         assert r.status == "booked", f"seed failed: {r}"
 
 
@@ -185,8 +184,8 @@ def _tokens(session) -> int:
 async def run_one(scenario, pool, clinic, model, pacer) -> dict:
     scenario = fill(scenario, calendar_tokens(today_in(clinic)))
     async with pool.acquire() as conn:  # clean slate for every scenario
-        await conn.execute("DELETE FROM idempotency_keys")
         await conn.execute("DELETE FROM appointments")
+        await conn.execute("DELETE FROM patients")
     pool.broken = False
     await seed_appointments(pool, clinic, scenario.get("seed", []))
     counter = Counter()
