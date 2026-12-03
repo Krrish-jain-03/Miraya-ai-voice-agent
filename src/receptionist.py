@@ -52,6 +52,9 @@ BASE_INSTRUCTIONS = (
     "day before asking anything else, so you never ask for a time on a day with nothing free. "
     "Then collect the time, the patient's name and phone number (a doctor only if the caller "
     "names one), and call prepare_booking. If the caller already named a service, use it. "
+    "If they describe a condition, pick the service whose list below mentions it; a procedure "
+    "(root canal, scaling, peel, PRP, laser) is never booked, so offer that department's "
+    "consultation instead. "
     "To cancel or move: ask only for the phone number and the day, call "
     "find_my_appointments, then prepare_cancel or prepare_reschedule. Never ask the caller to "
     "confirm a booking, cancellation or move yourself: the prepare tool does that. "
@@ -64,9 +67,9 @@ BASE_INSTRUCTIONS = (
     "number after a confirmed change. When the caller says they need nothing else, says "
     "goodbye or asks you to end the call, call end_call and write no words; never say goodbye "
     "yourself. "
-    "OTHER QUESTIONS: answer from the clinic facts below (doctors' specialties, services and "
-    "working hours) and your tools (check_availability for free times); after a check, tell "
-    "the caller the result first. Answer the part you can. For anything else (fees, insurance, "
+    "OTHER QUESTIONS: answer from the clinic facts below (services, fees, doctors, working "
+    "hours, clinic rules) and your tools (check_availability for free times); after a check, "
+    "tell the caller the result first. Answer the part you can. For anything else (insurance, "
     "reports, medical advice) say exactly: 'I don't have that information, but the clinic's "
     "front desk can help with it. Would you like to book an appointment?' Nobody can be "
     "connected to this call, so never offer to connect or transfer the caller."
@@ -175,14 +178,20 @@ async def open_call() -> tuple[asyncpg.Pool, Clinic]:
 
 def prompt_block(clinic: Clinic, today: date) -> str:
     """Clinic facts and today's date. Resolving 'monday' or 'the 15th' is done by code, not here."""
-    services = "; ".join(f"{n} ({m} min)" for n, (_, m) in clinic.services.items())
-    offered = {d: [svc for svc, ds in clinic.offers.items() if d in ds] for d in clinic.doctors}
-    doctors = "; ".join(
-        f"{n} ({s}): offers {', '.join(offered[n]) or 'no services'}"
-        + (f"; works {clinic.hours[n]}" if n in clinic.hours else "")
-        for n, (_, s) in clinic.doctors.items()
-    )
-    return (f"Clinic: {clinic.name}. Services: {services}. Doctors: {doctors}. "
+    lines = []
+    for svc, (_, minutes) in clinic.services.items():
+        fee = clinic.fees.get(svc)
+        head = f"{svc} ({minutes} min" + (f", {fee} rupees" if fee is not None else "") + ")"
+        if tags := clinic.conditions.get(svc):
+            head += f" for {', '.join(tags)}"
+        who = "; ".join(
+            f"{d}" + (f" ({clinic.pronouns[d]})" if d in clinic.pronouns else "")
+            + (f" works {clinic.hours[d]}" if d in clinic.hours else "")
+            for d in clinic.offers.get(svc, ())
+        )
+        lines.append(f"{head}: {who or 'no doctor'}")
+    note = f" {clinic.policy_note}" if clinic.policy_note else ""
+    return (f"Clinic: {clinic.name}.{note} Services: {' | '.join(lines)}. "
             f"Today is {say_date(today)} {today.year}.")  # fmt: skip
 
 

@@ -23,21 +23,27 @@ class Clinic:
     doctors: dict[str, tuple[int, str]]  # display name -> (id, specialty)
     offers: dict[str, tuple[str, ...]] = field(default_factory=dict)  # service -> doctor names
     hours: dict[str, str] = field(default_factory=dict)  # doctor -> "Monday to Saturday, ..."
+    fees: dict[str, int | None] = field(default_factory=dict)  # service -> flat fee in rupees
+    conditions: dict[str, tuple[str, ...]] = field(default_factory=dict)  # service -> conditions
+    pronouns: dict[str, str] = field(default_factory=dict)  # doctor -> "she/her"
+    policy_note: str = ""  # clinic rules the receptionist must state
 
 
 async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
     """The first clinic and its services and doctors. All of it is data, none of it is code."""
     c = await db.fetchrow(
-        "SELECT id, name, timezone FROM clinics ORDER BY id LIMIT 1", timeout=DB_TIMEOUT_S
+        "SELECT id, name, timezone, policy_note FROM clinics ORDER BY id LIMIT 1",
+        timeout=DB_TIMEOUT_S,
     )
     if c is None:
         raise RuntimeError("no clinic in the database; run the seed script")
     svcs = await db.fetch(
-        "SELECT id, name, duration_minutes FROM services WHERE clinic_id = $1 ORDER BY id",
+        "SELECT id, name, duration_minutes, fee_inr, conditions FROM services"
+        " WHERE clinic_id = $1 ORDER BY id",
         c["id"], timeout=DB_TIMEOUT_S,
     )  # fmt: skip
     docs = await db.fetch(
-        "SELECT id, name, specialty FROM practitioners WHERE clinic_id = $1 ORDER BY id",
+        "SELECT id, name, specialty, pronouns FROM practitioners WHERE clinic_id = $1 ORDER BY id",
         c["id"], timeout=DB_TIMEOUT_S,
     )  # fmt: skip
     links = await db.fetch(
@@ -46,7 +52,7 @@ async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
         " WHERE s.clinic_id = $1 ORDER BY p.id", c["id"], timeout=DB_TIMEOUT_S,
     )  # fmt: skip
     hours = await db.fetch(
-        "SELECT p.name AS doctor, h.weekday, h.start_time, h.end_time FROM practitioner_hours h"
+        "SELECT p.name AS doctor, h.weekday, h.start_time, h.end_time FROM doctor_schedules h"
         " JOIN practitioners p ON p.id = h.practitioner_id WHERE p.clinic_id = $1"
         " ORDER BY p.id, h.start_time, h.weekday", c["id"], timeout=DB_TIMEOUT_S,
     )  # fmt: skip
@@ -59,6 +65,10 @@ async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
         {r["name"]: (r["id"], r["specialty"]) for r in docs},
         {k: tuple(v) for k, v in offers.items()},
         weekly_hours(hours),
+        {r["name"]: r["fee_inr"] for r in svcs},
+        {r["name"]: tuple(r["conditions"]) for r in svcs},
+        {r["name"]: r["pronouns"] for r in docs if r["pronouns"]},
+        c["policy_note"] or "",
     )  # fmt: skip
 
 
@@ -66,23 +76,26 @@ DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 
 
 def weekly_hours(rows) -> dict[str, str]:
-    """Working hours per doctor in words: "Monday to Saturday, 8:00 AM to 11:00 AM"."""
-    spans: dict[str, dict[tuple, list[int]]] = {}
+    """Working hours per doctor in words: "Monday to Saturday, 8:00 AM to 11:00 AM". Windows on
+    the same days are joined: "Monday to Saturday, 12:00 PM to 2:00 PM and 5:00 PM to 8:00 PM"."""
+    days_of: dict[str, dict[tuple, list[int]]] = {}
     for r in rows:
-        spans.setdefault(r["doctor"], {}).setdefault((r["start_time"], r["end_time"]), []).append(
-            r["weekday"]
-        )
+        key = (r["start_time"], r["end_time"])
+        days_of.setdefault(r["doctor"], {}).setdefault(key, []).append(r["weekday"])
     out = {}
-    for doctor, by_span in spans.items():
-        parts = []
+    for doctor, by_span in days_of.items():
+        by_days: dict[tuple, list[str]] = {}
         for (start, end), days in by_span.items():
-            days = sorted(days)
-            consecutive = days == list(range(days[0], days[-1] + 1))
+            span = f"{say_time(start)} to {say_time(end)}"
+            by_days.setdefault(tuple(sorted(days)), []).append(span)
+        parts = []
+        for days, times in by_days.items():
+            consecutive = list(days) == list(range(days[0], days[-1] + 1))
             if consecutive and len(days) > 2:
                 when = f"{DAY_NAMES[days[0]]} to {DAY_NAMES[days[-1]]}"
             else:
                 when = ", ".join(DAY_NAMES[d] for d in days)
-            parts.append(f"{when}, {say_time(start)} to {say_time(end)}")
+            parts.append(f"{when}, {' and '.join(times)}")
         out[doctor] = "; ".join(parts)
     return out
 

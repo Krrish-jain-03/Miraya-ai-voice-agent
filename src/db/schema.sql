@@ -7,14 +7,20 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 CREATE TABLE clinics (
     id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name     text NOT NULL,
-    timezone text NOT NULL DEFAULT 'Asia/Kolkata'
+    timezone text NOT NULL DEFAULT 'Asia/Kolkata',
+    -- Appointment start times fall on this grid inside a doctor's window (15 = :00 :15 :30 :45).
+    slot_step_minutes integer NOT NULL DEFAULT 15 CHECK (slot_step_minutes > 0),
+    -- Clinic rules the receptionist must state (e.g. procedures are not bookable by phone).
+    policy_note text
 );
 
 CREATE TABLE practitioners (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     clinic_id bigint NOT NULL REFERENCES clinics (id),
     name      text NOT NULL,
-    specialty text NOT NULL
+    specialty text NOT NULL,
+    qualifications text,
+    pronouns  text
 );
 
 CREATE TABLE services (
@@ -22,6 +28,8 @@ CREATE TABLE services (
     clinic_id        bigint NOT NULL REFERENCES clinics (id),
     name             text NOT NULL,
     duration_minutes integer NOT NULL CHECK (duration_minutes > 0),
+    fee_inr          integer CHECK (fee_inr >= 0),  -- flat fee per visit; NULL = not published
+    conditions       text[] NOT NULL DEFAULT '{}',  -- what callers say that this service treats
     UNIQUE (clinic_id, name)
 );
 
@@ -32,8 +40,9 @@ CREATE TABLE practitioner_services (
     PRIMARY KEY (practitioner_id, service_id)
 );
 
--- Weekly working hours in the clinic's local time. weekday: 0 = Monday ... 6 = Sunday.
-CREATE TABLE practitioner_hours (
+-- Weekly schedule in the clinic's local time. weekday: 0 = Monday ... 6 = Sunday. A doctor may
+-- have several windows a day; a day or time with no row (Sunday, the mid-day break) is closed.
+CREATE TABLE doctor_schedules (
     practitioner_id bigint NOT NULL REFERENCES practitioners (id),
     weekday         smallint NOT NULL CHECK (weekday BETWEEN 0 AND 6),
     start_time      time NOT NULL,

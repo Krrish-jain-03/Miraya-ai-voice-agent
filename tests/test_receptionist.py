@@ -37,6 +37,10 @@ CLINIC = Clinic(
     {"Dr. A": (1, "General Physician")},
     {"Blood Test": ("Dr. A",)},
     {"Dr. A": "Monday to Saturday, 8:00 AM to 11:00 AM"},
+    {"Blood Test": 300, "ECG": None},
+    {"Blood Test": ("fever", "weakness")},
+    {"Dr. A": "she/her"},
+    "Closed on Sundays.",
 )  # fmt: skip
 TOOLS = {
     "check_availability", "find_my_appointments", "prepare_booking", "prepare_cancel",
@@ -111,8 +115,9 @@ def call(agent, name, ctx, **kwargs):
 
 def test_prompt_block_holds_clinic_data_and_todays_date_but_no_date_format_rules():
     text = prompt_block(CLINIC, date(2026, 11, 29))
-    assert "Test Clinic" in text and "Blood Test (15 min)" in text and "ECG (20 min)" in text
-    assert "Dr. A (General Physician): offers Blood Test" in text
+    assert "Test Clinic" in text and "Closed on Sundays." in text
+    assert "Blood Test (15 min, 300 rupees) for fever, weakness: Dr. A (she/her) works" in text
+    assert "ECG (20 min): no doctor" in text  # no published fee: no fee is spoken
     assert "works Monday to Saturday, 8:00 AM to 11:00 AM" in text
     assert "Today is Sunday 29 November 2026." in text
     assert "YYYY" not in text and "YYYY" not in BASE_INSTRUCTIONS  # never ask callers for a format
@@ -188,7 +193,7 @@ def test_open_call_gives_a_working_pool_and_the_real_clinic():
             await pool.close()
 
     clinic, one = asyncio.run(go())
-    assert one == 1 and clinic.name == "Sunrise Diagnostic Centre"
+    assert one == 1 and clinic.name == "Miraya Clinic"
 
 
 def test_agent_module_imports_and_exposes_the_entrypoint():

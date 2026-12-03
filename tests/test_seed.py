@@ -6,10 +6,11 @@ import os
 import uuid
 
 import pytest
+from dbutil import FIXTURE_SEED as SEED_FILE
 from dotenv import load_dotenv
 
 from db.migrate import connect, migrate
-from db.seed import SEED_FILE, load_seed
+from db.seed import load_seed
 
 DATA = json.loads(SEED_FILE.read_text(encoding="utf-8"))
 CLINIC = DATA["clinics"][0]
@@ -66,7 +67,7 @@ def test_who_can_do_an_ultrasound_comes_from_data(loaded_schema):
                 "SELECT p.name, min(h.start_time) AS start FROM practitioners p"
                 " JOIN practitioner_services ps ON ps.practitioner_id = p.id"
                 " JOIN services s ON s.id = ps.service_id AND s.name = 'Ultrasound'"
-                " JOIN practitioner_hours h ON h.practitioner_id = p.id GROUP BY p.name"
+                " JOIN doctor_schedules h ON h.practitioner_id = p.id GROUP BY p.name"
             )
 
     rows = asyncio.run(run(query))

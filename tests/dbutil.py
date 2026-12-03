@@ -5,12 +5,15 @@ import json
 import os
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import pytest
 from dotenv import load_dotenv
 
 from db.migrate import connect, migrate
-from db.seed import SEED_FILE, load_seed
+from db.seed import load_seed
+
+FIXTURE_SEED = Path(__file__).with_name("fixtures") / "sunrise_seed.json"  # not the live clinic
 
 
 @asynccontextmanager
@@ -25,14 +28,14 @@ async def tx(schema: str):
         await conn.close()
 
 
-async def _create(schema: str) -> dict:
+async def _create(schema: str, seed: Path) -> dict:
     conn = await connect()
     try:
         await migrate(conn, schema)
     finally:
         await conn.close()
     async with tx(schema) as c:
-        await load_seed(c, json.loads(SEED_FILE.read_text(encoding="utf-8")))
+        await load_seed(c, json.loads(seed.read_text(encoding="utf-8")))
         rows = await c.fetch("SELECT id, name FROM practitioners")
         svcs = await c.fetch("SELECT id, name FROM services")
     return {
@@ -42,14 +45,14 @@ async def _create(schema: str) -> dict:
     }
 
 
-def seeded_schema():
+def seeded_schema(seed: Path = FIXTURE_SEED):
     """Generator for use inside a module-scoped fixture: yields ids, drops the schema after."""
     load_dotenv()
     url = os.environ.get("DATABASE_URL", "")
     if not url or "user:password@host" in url:
         pytest.skip("DATABASE_URL not configured")
     schema = f"test_{uuid.uuid4().hex[:10]}"
-    info = asyncio.run(_create(schema))
+    info = asyncio.run(_create(schema, seed))
     yield info
 
     async def drop():

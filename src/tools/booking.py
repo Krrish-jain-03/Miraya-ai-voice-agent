@@ -9,7 +9,6 @@ import asyncpg
 
 from tools.keys import idempotency_key, normalize_phone
 
-SLOT_STEP_MINUTES = 5  # D-010: a 5-minute grid fits 15, 20 and 30 minute services
 DB_TIMEOUT_S = 3.0  # per-query timeout; asyncpg cancels the query on the server too
 
 # Free slots = every grid start inside a working window, where the service fits, minus overlaps.
@@ -17,33 +16,33 @@ DB_TIMEOUT_S = 3.0  # per-query timeout; asyncpg cancels the query on the server
 # AT TIME ZONE pins it to the clinic's zone (so 08:00 means 08:00 in Kolkata, not in UTC).
 FREE_SLOTS_SQL = """
 WITH svc AS (
-    SELECT s.duration_minutes AS dur, c.timezone AS tz
+    SELECT s.duration_minutes AS dur, c.timezone AS tz, c.slot_step_minutes AS step
     FROM services s JOIN clinics c ON c.id = s.clinic_id
     WHERE s.id = $1
 ), windows AS (
-    SELECT p.id AS pid, p.name, svc.dur,
+    SELECT p.id AS pid, p.name, svc.dur, svc.step,
            ($2::date + h.start_time) AT TIME ZONE svc.tz AS w_start,
            ($2::date + h.end_time) AT TIME ZONE svc.tz AS w_end
     FROM svc
     JOIN practitioner_services ps ON ps.service_id = $1
     JOIN practitioners p ON p.id = ps.practitioner_id
-    JOIN practitioner_hours h ON h.practitioner_id = p.id
+    JOIN doctor_schedules h ON h.practitioner_id = p.id
          AND h.weekday = EXTRACT(ISODOW FROM $2::date)::int - 1
     WHERE $3::bigint IS NULL OR p.id = $3
 ), candidates AS (
     SELECT w.pid, w.name, g.t AS slot_start, g.t + make_interval(mins => w.dur) AS slot_end
     FROM windows w,
          generate_series(w.w_start, w.w_end - make_interval(mins => w.dur),
-                         make_interval(mins => $5)) AS g(t)
+                         make_interval(mins => w.step)) AS g(t)
 )
 SELECT pid, name, slot_start, slot_end FROM candidates c
 WHERE slot_start >= $4
-  AND ($7::boolean OR NOT EXISTS (
+  AND ($6::boolean OR NOT EXISTS (
       SELECT 1 FROM appointments a
       WHERE a.practitioner_id = c.pid AND a.status = 'booked'
         AND tstzrange(a.start_time, a.end_time) && tstzrange(c.slot_start, c.slot_end)))
 ORDER BY slot_start, name
-LIMIT $6
+LIMIT $5
 """
 
 
@@ -76,7 +75,6 @@ async def find_free_slots(
         day,
         practitioner_id,
         earliest or datetime.now(UTC),
-        SLOT_STEP_MINUTES,
         limit,
         include_booked,
         timeout=DB_TIMEOUT_S,

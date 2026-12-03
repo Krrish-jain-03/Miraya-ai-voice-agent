@@ -25,21 +25,23 @@ async def load_seed(conn: asyncpg.Connection, data: dict) -> int:
         if await conn.fetchval("SELECT 1 FROM clinics WHERE name = $1", clinic["name"]):
             continue
         cid = await conn.fetchval(
-            "INSERT INTO clinics (name, timezone) VALUES ($1, $2) RETURNING id",
-            clinic["name"], clinic["timezone"],
+            "INSERT INTO clinics (name, timezone, slot_step_minutes, policy_note)"
+            " VALUES ($1, $2, $3, $4) RETURNING id",
+            clinic["name"], clinic["timezone"], clinic.get("slot_step_minutes", 15),
+            clinic.get("policy_note"),
         )  # fmt: skip
         service_ids = {}
         for s in clinic["services"]:
             service_ids[s["name"]] = await conn.fetchval(
-                "INSERT INTO services (clinic_id, name, duration_minutes) VALUES ($1, $2, $3)"
-                " RETURNING id",
-                cid, s["name"], s["duration_minutes"],
+                "INSERT INTO services (clinic_id, name, duration_minutes, fee_inr, conditions)"
+                " VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                cid, s["name"], s["duration_minutes"], s.get("fee_inr"), s.get("conditions", []),
             )  # fmt: skip
         for p in clinic["practitioners"]:
             pid = await conn.fetchval(
-                "INSERT INTO practitioners (clinic_id, name, specialty) VALUES ($1, $2, $3)"
-                " RETURNING id",
-                cid, p["name"], p["specialty"],
+                "INSERT INTO practitioners (clinic_id, name, specialty, qualifications, pronouns)"
+                " VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                cid, p["name"], p["specialty"], p.get("qualifications"), p.get("pronouns"),
             )  # fmt: skip
             for name in p["services"]:
                 await conn.execute(
@@ -48,7 +50,7 @@ async def load_seed(conn: asyncpg.Connection, data: dict) -> int:
             for h in p["hours"]:
                 for weekday in h["weekdays"]:
                     await conn.execute(
-                        "INSERT INTO practitioner_hours VALUES ($1, $2, $3, $4)",
+                        "INSERT INTO doctor_schedules VALUES ($1, $2, $3, $4)",
                         pid, weekday, time.fromisoformat(h["start"]), time.fromisoformat(h["end"]),
                     )  # fmt: skip
         added += 1
