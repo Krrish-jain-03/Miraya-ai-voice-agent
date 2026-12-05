@@ -193,7 +193,7 @@ async def open_call() -> tuple[asyncpg.Pool, Clinic]:
     """One pool per call, on this call's own event loop (asyncpg pools are loop-bound)."""
     pool = await asyncpg.create_pool(
         clean_url(os.environ["DATABASE_URL"]),
-        min_size=1, max_size=4, statement_cache_size=0,  # PgBouncer transaction mode
+        min_size=3, max_size=4, statement_cache_size=0,  # PgBouncer mode; 3 warm: D-040
     )  # fmt: skip
     return pool, await load_clinic(pool)
 

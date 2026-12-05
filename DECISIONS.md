@@ -349,3 +349,33 @@ Template:
 - **Alternatives rejected:** LiveKit Inference `openai/gpt-oss-120b` (deprecated on both of its providers, retires 2026-12-18, no replacement listed); GPT-6 Luna (above); Cerebras gpt-oss-120b (free trial is 5 RPM and expires after 30 days); Gemini free API tier (free-tier data may be used by Google: patient data, DPDP); Groq `llama-3.3-70b-versatile` (shut down 2026-08-16); a non-sticky adapter (the caller could hear the two models alternate within one call).
 - **Why:** Groq does not cache our prompt (D-036), so a normal day of calls can exhaust 8K TPM or 200K TPD; without a fallback the call goes silent. LiveKit Inference is zero data retention, billed to the free Build credit ($2.50/month, a hard cap), and Gemma is hosted by LiveKit itself, so no third-party route can be retired under it.
 - **Measurable impact:** Groq outage or quota exhaustion no longer ends a call. Cost about $0.014 per 10-turn call on Gemma, so the credit covers roughly 170 fallback calls a month. Recovery probes: while Groq is marked down, each request also sends one background probe to Groq; a probe rejected with 429 costs no tokens. Open: the voice latency of Gemma, and the `no_nothing_hangs_up` behaviour gap, are measured on the next live calls.
+
+## D-038: Endpointing max_delay 2.5 s -> 1.2 s (fixed mode)
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 1)
+- **Evidence:** LATENCY_LOG.md B1 (live call 00:43, 25 turns): `end_of_turn_delay` P50 0.89 s, P95 2.50 s; 6 of 21 turns sat at exactly 2.49-2.51 s, the turn detector's default `max_delay` (0.3/2.5 with the turn detector). The caller reported having to repeat what they said.
+- **Decision:** `endpointing={"mode": "fixed", "min_delay": 0.3, "max_delay": 1.2}`.
+- **Alternatives rejected:** Turning the turn detector off (loses its protection against cutting the caller off mid-thought); dynamic endpointing (adapts during the call, so before/after calls would not compare cleanly; try as a later separate change); `max_delay` 0.8 s (risks splitting phone numbers read in groups).
+- **Why:** The detector holds a turn it doubts open until `max_delay`. Capping that wait removes the worst silences and keeps the detector's judgement for the normal case.
+- **Measurable impact:** Expected: the six 2.5 s turns drop to about 1.2 s; E2E P95 about 4.3 s -> about 3 s; P50 changes little. Measure on the next live call with the same flows (`scripts/latency_report.py`), then record it in LATENCY_LOG.md. Watch for the caller being cut off during phone digits.
+
+## D-039: A bare hour ("1") means the reading inside clinic hours, not AM
+
+- **Date:** 2026-12-06
+- **Phase:** 3 bug found in a live call (affects Phase 5 results)
+- **Evidence:** Live call: for Skin on Tuesday the agent said "no slot at 1 PM, only 12, 12:15, 12:30". Reproduced on the live database: `1 pm`, `13:00` -> "Dr. Singh at 1:00 PM" is free; a bare `1` or `1:00` -> 1:00 AM -> `outside_clinic_hours`, and the "nearest" slots are the earliest of the day. Dr. Singh works 12:00-14:00 on Tuesday, so 1 PM was open the whole time. The log holds no words by design, so the exact string the model sent is inferred from this.
+- **Decision:** `Clinic` gains `opens` and `closes` (earliest shift start and latest shift end, from the schedule rows `load_clinic` already fetches). `parse_time(text, clinic)`: a bare 1-12 becomes whichever of AM or PM falls inside those hours; if both do (a clinic open 12 hours or more) it raises "AM or PM?"; if neither does, it stays AM and the availability check says the clinic is closed then. An explicit AM/PM or a 24-hour time is never changed.
+- **Alternatives rejected:** Always asking "AM or PM?" for a bare hour (an extra turn on every such call, and about ten existing tests and scenarios use 24-hour-looking strings like "11:00"); guessing PM for 1-6 (a hardcoded business assumption, rule 9); a prompt line "always pass AM or PM" (the model is not reliable at that, and the code is the safer layer).
+- **Why:** The first reading that the code used silently changed the question, and the agent then told the caller something false ("no slot") with full confidence. Clinic hours are data, so the rule moves with the data.
+- **Measurable impact:** Live database check: `1`, `1:00` and `1 pm` now all return 1:00 PM free. New tests in `tests/test_lookup.py`: bare hours resolve correctly for a 10:00-20:00 clinic, and a clinic open all day asks AM or PM.
+
+## D-040: Run a tool's independent database queries together
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 2)
+- **Evidence:** LATENCY_LOG.md, call 01:14: the two slowest turns (3.6 s, 4.1 s) were tool turns. One Neon query costs 0.21 s from the dev laptop (`SELECT 1`), and `check_availability` ran three in a row (shifts, leave exceptions, free slots): 0.65 s.
+- **Decision:** `diagnose` fetches shifts, exceptions and the scoped free slots with `asyncio.gather` when it is given a `Pool` (`_together`), then reuses those free slots in every branch that used to query them again. Given a single `Connection` (the booking transaction), it still runs them in order. The pool opens 3 connections up front (`min_size=3`), during model loading, so the first parallel call does not pay to open them.
+- **Alternatives rejected:** One combined SQL statement (a large rewrite of tested SQL for the same saving); gathering inside the booking transaction (asyncpg allows one query at a time per connection, and the booking checks must stay in that transaction); leaving the pool at `min_size=1` (the first call measured 1.0 s while it opened 2 more connections).
+- **Why:** The three queries do not depend on each other, so the cost is one round trip, not three. The write path (booking, cancel, move) is untouched: it still runs in one transaction under the database constraints.
+- **Measurable impact:** `check_availability` against Neon from the laptop: 0.65 s -> 0.26 s (first call 1.0 -> 0.26 s with the warm pool). Costs 2 more connections per call (4 max). Part of the 0.21 s round trip is laptop-to-Neon distance; a deployed agent next to the database gains less. Measure the real effect on tool turns in the next live call.

@@ -1,9 +1,12 @@
 """Slot search and the reasons behind "no". Every unavailable answer carries a reason code and
 the nearest valid alternatives, never a bare empty list. All dates and times are clinic-local."""
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
+
+import asyncpg
 
 from tools.clinic import (
     DB_TIMEOUT_S,
@@ -183,6 +186,14 @@ def _on_leave(exceptions, doctor_id: int, t: time | None) -> str | None:
     return None
 
 
+async def _together(db, *calls):
+    """Run independent queries at once on a Pool (one connection each). A single Connection, as
+    inside a booking transaction, can run only one at a time, so there they run in order."""
+    if isinstance(db, asyncpg.Pool):
+        return await asyncio.gather(*calls)
+    return [await call for call in calls]
+
+
 async def diagnose(
     db, clinic: Clinic, day: date, at_time: time | None = None, specialty: str | None = None,
     doctor: Doctor | None = None, now: datetime | None = None,
@@ -199,13 +210,18 @@ async def diagnose(
         alts = await _soonest(db, clinic, day, specialty, doctor, now, problem)
         return Availability(problem, day, detail, alternatives=alts)
     scope_id = doctor.id if doctor else None
-    shifts = await db.fetch(SHIFTS_SQL, clinic.id, day, timeout=DB_TIMEOUT_S)
+    # One round trip, not three (0.21 s each to Neon, D-040): the three queries are independent.
+    shifts, exceptions, free = await _together(
+        db,
+        db.fetch(SHIFTS_SQL, clinic.id, day, timeout=DB_TIMEOUT_S),
+        db.fetch(EXCEPTIONS_SQL, clinic.id, day, timeout=DB_TIMEOUT_S),
+        free_slots(db, clinic, day, specialty, scope_id, now),
+    )
     if not shifts:
         code = "closed_sunday" if day.weekday() == 6 else "closed_weekday"
         alts = await _next_free(db, clinic, day, specialty, scope_id, now)
         return Availability(code, day, f"The clinic is closed on {say_date(day)}.",
                             alternatives=alts)  # fmt: skip
-    exceptions = await db.fetch(EXCEPTIONS_SQL, clinic.id, day, timeout=DB_TIMEOUT_S)
     scope = [s for s in shifts if (specialty is None or s["specialty"] == specialty)
              and (scope_id is None or s["doctor_id"] == scope_id)]  # fmt: skip
     off = _on_leave(exceptions, -1, at_time)  # the whole clinic is closed (a holiday)
@@ -220,14 +236,13 @@ async def diagnose(
     if not scope:  # open day, but this specialty or doctor does not work on it
         return await _not_in_shift(db, clinic, day, at_time, specialty, doctor, shifts, now)
     if at_time is None:
-        found = await free_slots(db, clinic, day, specialty, scope_id, now)
-        if found:
-            return Availability("available", day, slots=tuple(found))
+        if free:
+            return Availability("available", day, slots=tuple(free))
         alts = await _next_free(db, clinic, day, specialty, scope_id, now)
         return Availability("fully_booked", day, f"No free times left on {say_date(day)}.",
                             alternatives=alts)  # fmt: skip
     return await _diagnose_time(db, clinic, day, at_time, specialty, doctor, shifts,
-                                exceptions, now)  # fmt: skip
+                                exceptions, free, now)  # fmt: skip
 
 
 async def _soonest(db, clinic, day, specialty, doctor, now, problem) -> tuple[Slot, ...]:
@@ -250,11 +265,11 @@ async def _others_or_next(db, clinic, day, specialty, scope_id, at_time, now):
     return await _next_free(db, clinic, day, specialty, scope_id, now)
 
 
-async def _diagnose_time(db, clinic, day, t, specialty, doctor, shifts, exceptions, now):
+async def _diagnose_time(db, clinic, day, t, specialty, doctor, shifts, exceptions, free, now):
     """A specific time on an open day: pin down which rule it breaks."""
     scope_id = doctor.id if doctor else None
     if t.minute % SLOT_MINUTES or t.second:
-        near = await free_slots(db, clinic, day, specialty, scope_id, now)
+        near = free
         return Availability(
             "not_on_15_minute_grid", day,
             f"Appointments start on the quarter hour: {say_time(t)} is not a start time.",
@@ -263,7 +278,7 @@ async def _diagnose_time(db, clinic, day, t, specialty, doctor, shifts, exceptio
         )  # fmt: skip
     first, last = min(s["start_time"] for s in shifts), max(s["end_time"] for s in shifts)
     if not _covers(first, last, t):
-        near = await free_slots(db, clinic, day, specialty, scope_id, now)
+        near = free
         return Availability(
             "outside_clinic_hours", day,
             f"The clinic sees patients from {say_time(first)} to {say_time(last)}.",
@@ -274,7 +289,7 @@ async def _diagnose_time(db, clinic, day, t, specialty, doctor, shifts, exceptio
     if not working:  # inside the clinic's day, but nobody is in: the break between shifts
         before = max(s["end_time"] for s in shifts if s["end_time"] <= t)
         after = min(s["start_time"] for s in shifts if s["start_time"] > t)
-        near = await free_slots(db, clinic, day, specialty, scope_id, now)
+        near = free
         return Availability(
             f"lunch_break_{before.hour}_to_{after.hour}", day,
             f"The clinic is on a break from {say_time(before)} to {say_time(after)}.",
@@ -284,8 +299,7 @@ async def _diagnose_time(db, clinic, day, t, specialty, doctor, shifts, exceptio
             and (scope_id is None or s["doctor_id"] == scope_id)]  # fmt: skip
     if not mine:
         return await _not_in_shift(db, clinic, day, t, specialty, doctor, shifts, now)
-    free_now = [s for s in await free_slots(db, clinic, day, specialty, scope_id, now)
-                if s.start == t]  # fmt: skip
+    free_now = [s for s in free if s.start == t]  # fmt: skip
     if free_now:
         return Availability("available", day, slots=tuple(free_now))
     if all(_on_leave(exceptions, s["doctor_id"], t) for s in mine):
