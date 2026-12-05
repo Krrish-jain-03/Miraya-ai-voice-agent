@@ -419,3 +419,13 @@ Template:
 - **Alternatives rejected:** Lowering `attempt_timeout` (does not fire on a live connection); a global turn timeout (also cuts a slow but healthy tool turn); retrying Gemma (a stall often repeats).
 - **Why:** A 12 s silence on a phone call reads as a dead line; 4 s costs the caller one slow turn at most, and normal turns finish in under 1.5 s with a wide margin.
 - **Measurable impact:** 1 test (stalled primary replaced, prompt primary untouched). Trade-off: sticky mode keeps the call on Groq after a switch, and Groq's 8K per minute limit then applies. Verify: `llm_node_ttft` max in the next calls stays under about 5 s.
+
+## D-045: Preemptive generation back on (one attempt per turn)
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 6)
+- **Evidence:** Call 6 (45 turns, all on Gemma): a plain turn takes about 1.8 s: end-of-turn 0.6 + LLM first token 0.5-0.7 + TTS 0.4 + plumbing 0.3. The stages run one after another, so tuning each cannot reach the 0.8 s target. D-036 had turned preemptive generation off because every discarded attempt cost Groq tokens against an 8K per minute limit; Gemma has 600K per minute and cached 97% of its input in call 6.
+- **Decision:** `preemptive_generation={"enabled": True, "max_retries": 1}`. The LLM starts on the early transcript while the end-of-turn wait still runs; if the words change, the draft is discarded and the real reply is generated as before. TTS is not preemptive (the SDK default). Verified in the SDK source: tool calls execute only after the speech is authorized, that is after the turn is confirmed, so a draft can never run `confirm_pending` or any database write.
+- **Alternatives rejected:** `preemptive_tts` too (higher waste, a second change at once); the default 3 retries per turn (more discarded requests against the 100 requests per minute limit); leaving it off.
+- **Why:** It is the only lever that removes time instead of trimming a stage: the first-token wait (about 0.6 s) overlaps the end-of-turn wait (about 0.6 s).
+- **Measurable impact:** To measure on the next live call: `heard_after` and `e2e_latency` P50 against call 6 (2.41 s), and `llm_requests` and `llm_cancelled` per turn (cost of discarded drafts). Expected: -0.4 to -0.6 s.

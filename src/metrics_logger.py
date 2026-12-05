@@ -63,6 +63,8 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
             heard.update(user_end=None, agent_start=None)  # a new user turn: forget the last one
         elif ev.old_state == "speaking" and ev.new_state == "listening":
             heard["user_end"] = ev.speech_timestamp or ev.created_at  # when the voice stopped
+        elif ev.new_state == "away":
+            heard["user_end"] = None  # "are you still there?" is not an answer to anything said
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev) -> None:

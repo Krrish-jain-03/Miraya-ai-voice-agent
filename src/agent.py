@@ -56,9 +56,11 @@ async def entrypoint(ctx: JobContext) -> None:
             # barge-in via VAD (no cloud quota); a coughed "uh" or a breath must not cut the
             # agent off, so an interruption needs 0.7 s of sound AND at least 2 transcribed words
             interruption={"enabled": True, "mode": "vad", "min_duration": 0.7, "min_words": 2},
-            # D-036: off. Each early transcript started a full-context Groq request that was
-            # thrown away when the words changed. Costs ~0.2-0.5 s of hidden LLM time per turn.
-            preemptive_generation={"enabled": False},
+            # D-045: on again (off in D-036 only because Groq's 8K tokens per minute made each
+            # discarded attempt expensive). The LLM starts on the early transcript, overlapping
+            # the end-of-turn wait; one attempt per turn caps the waste. Tools never run early:
+            # the SDK executes them only after the turn is confirmed.
+            preemptive_generation={"enabled": True, "max_retries": 1},
         ),
         # D-036: one retry, not three. A daily-limit 429 never succeeds on retry, and a retry
         # after a read timeout pays for the whole prompt again.

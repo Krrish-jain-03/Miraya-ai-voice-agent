@@ -173,3 +173,18 @@ def test_no_heard_after_without_a_user_turn(tmp_path):
     s.handlers["agent_state_changed"](SimpleNamespace(new_state="speaking", created_at=5.0))
     fire(s, "assistant", "Hello, this is the clinic", {})  # the greeting: nobody spoke first
     assert "heard_after" not in json.loads(log.read_text())
+
+
+def test_the_silence_prompt_is_not_a_wait_for_the_caller(tmp_path):
+    """Call 6 logged 20 s and 22.7 s 'waits' for the still-there prompt; nobody was waiting."""
+    log = tmp_path / "metrics.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    st = SimpleNamespace
+    s.handlers["user_state_changed"](st(old_state="speaking", new_state="listening",
+                                        speech_timestamp=10.0, created_at=10.5))  # fmt: skip
+    s.handlers["user_state_changed"](st(old_state="listening", new_state="away",
+                                        speech_timestamp=None, created_at=30.0))  # fmt: skip
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=30.2))
+    fire(s, "assistant", "Are you still there?", {})
+    assert "heard_after" not in json.loads(log.read_text())
