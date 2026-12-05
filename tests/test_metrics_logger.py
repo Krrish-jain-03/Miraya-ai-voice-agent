@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from livekit import rtc  # noqa: E402
 from livekit.agents.llm import ChatMessage  # noqa: E402
 from livekit.agents.metrics import LLMMetrics  # noqa: E402
+from livekit.agents.metrics.base import Metadata  # noqa: E402
 
 from metrics_logger import attach_metrics_logger, pick  # noqa: E402
 
@@ -62,7 +63,8 @@ def test_one_line_per_turn_numbers_only(tmp_path):
     assert set(rec) == {"ts", "transcription_delay", "end_of_turn_delay", "llm_node_ttft",
                         "tts_node_ttfb", "e2e_latency", "llm_input_tokens", "llm_output_tokens",
                         "llm_cached_tokens", "llm_reasoning_tokens", "llm_requests",
-                        "llm_cancelled", "tool_calls", "reply_chars", "interrupted"}  # fmt: skip
+                        "llm_cancelled", "llm_models", "tool_calls", "reply_chars",
+                        "interrupted"}  # fmt: skip
 
 
 def test_pending_cleared_between_turns(tmp_path):
@@ -100,10 +102,11 @@ def test_tokens_are_per_turn_deltas_and_tool_calls_are_counted_then_reset(tmp_pa
     assert "prepare_booking" not in raw and "9876543210" not in raw  # no names, no arguments
 
 
-def llm_request(session, cancelled=False):
+def llm_request(session, cancelled=False, model="openai/gpt-oss-120b"):
     m = LLMMetrics(label="groq", request_id="r", timestamp=0.0, duration=0.1, ttft=0.1,
                    cancelled=cancelled, completion_tokens=0, prompt_tokens=0,
-                   prompt_cached_tokens=0, total_tokens=0, tokens_per_second=0.0)  # fmt: skip
+                   prompt_cached_tokens=0, total_tokens=0, tokens_per_second=0.0,
+                   metadata=Metadata(model_name=model, model_provider="x"))  # fmt: skip
     session.llm.emit("metrics_collected", m)
 
 
@@ -125,3 +128,19 @@ def test_cached_reasoning_requests_and_cancelled_are_logged_per_turn(tmp_path):
     assert (two["llm_requests"], two["llm_cancelled"]) == (1, 0)  # counts reset each turn
     assert (two["llm_input_tokens"], two["llm_cached_tokens"]) == (2100, 2000)
     assert two["llm_reasoning_tokens"] == 20
+
+
+def test_the_models_that_served_each_turn_are_logged_so_a_fallback_is_visible(tmp_path):
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    llm_request(s)
+    fire(s, "assistant", "on groq", {})
+    llm_request(s, cancelled=True)  # Groq failed before replying
+    llm_request(s, model="google/gemma-4-31b-it")
+    llm_request(s, model="google/gemma-4-31b-it")  # a tool step: listed once
+    fire(s, "assistant", "on gemma", {})
+
+    one, two = (json.loads(x) for x in log.read_text().splitlines())
+    assert one["llm_models"] == ["openai/gpt-oss-120b"]
+    assert two["llm_models"] == ["openai/gpt-oss-120b", "google/gemma-4-31b-it"]

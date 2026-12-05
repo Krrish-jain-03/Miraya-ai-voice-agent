@@ -17,6 +17,7 @@ from livekit.agents import (
     StopResponse,
     ToolError,
     function_tool,
+    inference,
     llm,
 )
 from livekit.plugins import groq
@@ -151,13 +152,33 @@ class DraftCutter:
         return rest
 
 
-def make_llm(model: str = "openai/gpt-oss-120b") -> groq.LLM:
+GROQ_REASONING_EFFORT = "low"  # gpt-oss on Groq: the lowest it accepts ("none" is rejected)
+# LiveKit Inference models: billed to LiveKit Cloud credit, not our Groq quota (D-037).
+# Each one's lowest reasoning setting: "low" would switch Gemma's (off by default) reasoning ON.
+INFERENCE_MODELS = {"google/gemma-4-31b-it": {}, "openai/gpt-6-luna": {"reasoning_effort": "none"}}
+
+
+def make_llm(model: str = "openai/gpt-oss-120b") -> llm.LLM:
     """One tool call per step, low randomness and a hard length cap, so replies cannot run on."""
-    effort = "none" if model.startswith("qwen") else "low"  # qwen has no hidden reasoning to cap
+    if model in INFERENCE_MODELS:
+        return inference.LLM(model=model, extra_kwargs={
+            "temperature": 0.3, "parallel_tool_calls": False, "max_completion_tokens": 300,
+            **INFERENCE_MODELS[model],
+        })  # fmt: skip
     return groq.LLM(
         model=model, temperature=0.3, parallel_tool_calls=False, max_completion_tokens=300,
-        reasoning_effort=effort,
+        reasoning_effort=GROQ_REASONING_EFFORT,
     )  # fmt: skip
+
+
+FALLBACK_MODEL = "google/gemma-4-31b-it"  # D-037: 8/9 core scenarios; LiveKit-hosted
+
+
+def make_session_llm() -> llm.FallbackAdapter:
+    """Groq first; Gemma on LiveKit Inference when a Groq request fails before any reply (429,
+    timeout, 5xx). Sticky: once a call moves to Gemma it stays there, so the caller never hears
+    the two models take turns. Each call builds its own adapter, so every call starts on Groq."""
+    return llm.FallbackAdapter([make_llm(), make_llm(FALLBACK_MODEL)], sticky=True)
 
 
 @dataclass

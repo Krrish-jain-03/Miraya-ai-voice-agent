@@ -23,7 +23,7 @@ from receptionist import (
     Receptionist,
     attach_silence_guard,
     instructions_for,
-    make_llm,
+    make_session_llm,
     open_call,
 )
 
@@ -36,10 +36,16 @@ server = AgentServer()
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
     state = CallState(ready=asyncio.create_task(open_call()))  # DB connects while models load
+    model = make_session_llm()  # Groq, then Gemma on LiveKit Inference (D-037)
+
+    @model.on("llm_availability_changed")
+    def _on_llm_switch(ev) -> None:  # a model name only: no call content
+        logger.warning("LLM %s is %s", ev.llm.model, "back" if ev.available else "down")
+
     session = AgentSession[CallState](
         userdata=state,
         stt=deepgram.STT(model="nova-3", language="en", numerals=True),  # digits, not words
-        llm=make_llm(),
+        llm=model,
         tts=deepgram.TTS(model="aura-2-asteria-en"),
         vad=silero.VAD.load(),
         turn_handling=TurnHandlingOptions(
@@ -47,11 +53,9 @@ async def entrypoint(ctx: JobContext) -> None:
             # barge-in via VAD (no cloud quota); a coughed "uh" or a breath must not cut the
             # agent off, so an interruption needs 0.7 s of sound AND at least 2 transcribed words
             interruption={"enabled": True, "mode": "vad", "min_duration": 0.7, "min_words": 2},
-            # D-036: bounded. The default (3 attempts per turn, up to 10 s of speech) started a
-            # full-context Groq request on every early transcript and threw it away when the
-            # words changed. One attempt, short replies only ("yes", "Tuesday", "5 pm"): those
-            # keep the latency win and rarely change. A reused attempt costs nothing extra.
-            preemptive_generation={"enabled": True, "max_retries": 1, "max_speech_duration": 5.0},
+            # D-036: off. Each early transcript started a full-context Groq request that was
+            # thrown away when the words changed. Costs ~0.2-0.5 s of hidden LLM time per turn.
+            preemptive_generation={"enabled": False},
         ),
         # D-036: one retry, not three. A daily-limit 429 never succeeds on retry, and a retry
         # after a read timeout pays for the whole prompt again.

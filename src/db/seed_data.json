@@ -25,7 +25,8 @@
             "dental checkup",
             "teeth cleaning",
             "gum bleeding",
-            "gums bleeding"
+            "gums bleeding",
+            "root canal"
           ],
           "hours": [
             {
@@ -60,7 +61,8 @@
             "dental checkup",
             "teeth cleaning",
             "gum bleeding",
-            "gums bleeding"
+            "gums bleeding",
+            "root canal"
           ],
           "hours": [
             {
@@ -93,7 +95,11 @@
             "eczema",
             "skin allergy",
             "fungal infection",
-            "itchy skin"
+            "itchy skin",
+            "peel",
+            "peels",
+            "chemical peel",
+            "laser"
           ],
           "hours": [
             {
@@ -138,7 +144,8 @@
             "thinning hair",
             "hair thinning",
             "bald patches",
-            "PRP consult"
+            "PRP consult",
+            "PRP"
           ],
           "hours": [
             {

@@ -139,7 +139,10 @@ def test_a_specialty_is_found_from_loose_words(db):
         ("hair fall", "Hair"), ("I have acne on my face", "Skin"), ("facial acne", "Skin"),
         ("a rash on my arm", "Skin"), ("skin allergy", "Skin"),
         ("itchy scalp and a rash", "Hair"),  # the longer, more specific match wins
-        ("I need PRP", None), ("my knee hurts", None), ("", None),
+        # D-037: a procedure names its specialty, so the agent offers that consultation
+        ("I want to book a root canal on tuesday", "Dental"), ("I need PRP", "Hair"),
+        ("a chemical peel", "Skin"), ("laser for my pigmentation", "Skin"),
+        ("my knee hurts", None), ("", None),
     ],
 )  # fmt: skip
 def test_conditions_are_routed_by_code_not_by_the_model(db, said, specialty):

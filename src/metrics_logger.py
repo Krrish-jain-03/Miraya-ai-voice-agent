@@ -44,6 +44,7 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
     pending: dict = {}
     seen = dict.fromkeys(USAGE_FIELDS, 0)  # totals at the previous reply
     turn = {"tools": 0, "requests": 0, "cancelled": 0}  # counts since the previous reply
+    models: list[str] = []  # which LLMs served this turn: shows a Groq -> Gemma fallback (D-037)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     @session.on("function_tools_executed")
@@ -54,6 +55,9 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
         if isinstance(m, LLMMetrics):
             turn["requests"] += 1
             turn["cancelled"] += bool(m.cancelled)
+            name = m.metadata.model_name if m.metadata else None
+            if name and name not in models:
+                models.append(name)
 
     if (model := getattr(session, "llm", None)) is not None and hasattr(model, "on"):
         model.on("metrics_collected", _on_llm_metrics)
@@ -74,12 +78,14 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
                 **{name: totals[f] - seen[f] for f, name in USAGE_FIELDS.items()},
                 "llm_requests": turn["requests"],
                 "llm_cancelled": turn["cancelled"],
+                "llm_models": list(models),
                 "tool_calls": turn["tools"],
                 "reply_chars": len(item.text_content or ""),  # a length only, never the words
                 "interrupted": bool(item.interrupted),  # True: the caller heard only part of it
             }
             seen.update(totals)
             turn.update(tools=0, requests=0, cancelled=0)
+            models.clear()
             pending.clear()
             with path.open("a", encoding="utf-8") as f:  # tiny append; a crash loses <=1 line
                 f.write(json.dumps(record) + "\n")

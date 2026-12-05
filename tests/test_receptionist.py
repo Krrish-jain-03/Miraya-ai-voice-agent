@@ -7,6 +7,7 @@ schema through FakePool.
 import asyncio
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from receptionist import (
     guarded,
     instructions_for,
     make_llm,
+    make_session_llm,
     open_call,
     prompt_block,
     speakable,
@@ -445,6 +447,45 @@ def test_the_llm_is_configured_so_replies_cannot_run_on(monkeypatch):
     opts = make_llm()._opts
     assert opts.parallel_tool_calls is False  # never a tool call plus words plus a second tool
     assert opts.temperature <= 0.3 and opts.max_completion_tokens <= 300
+    assert opts.reasoning_effort == "low"  # D-036: locked; hidden reasoning is ~90% of output
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"), [("google/gemma-4-31b-it", None), ("openai/gpt-6-luna", "none")]
+)
+def test_livekit_inference_models_get_the_same_caps_and_their_lowest_reasoning(
+    monkeypatch, model, effort
+):
+    for k, v in (("LIVEKIT_API_KEY", "k"), ("LIVEKIT_API_SECRET", "s"), ("LIVEKIT_URL", "wss://x")):
+        monkeypatch.setenv(k, v)
+    m = make_llm(model)
+    opts = m._opts.extra_kwargs
+    assert m.model == model and opts["parallel_tool_calls"] is False
+    assert opts["temperature"] <= 0.3 and opts["max_completion_tokens"] <= 300
+    assert opts.get("reasoning_effort") == effort  # Gemma: any value at all turns reasoning ON
+
+
+def test_the_session_llm_is_groq_then_gemma_and_sticky(monkeypatch):
+    """D-037: Groq serves calls; Gemma on LiveKit Inference takes over when Groq fails, with
+    the same caps. Sticky keeps a call on Gemma once it has switched."""
+    for k, v in (("GROQ_API_KEY", "g"), ("LIVEKIT_API_KEY", "k"), ("LIVEKIT_API_SECRET", "s"),
+                 ("LIVEKIT_URL", "wss://x")):  # fmt: skip
+        monkeypatch.setenv(k, v)
+    adapter = make_session_llm()
+    primary, fallback = adapter._llm_instances
+    assert primary.model == "openai/gpt-oss-120b" and primary._opts.reasoning_effort == "low"
+    assert fallback.model == "google/gemma-4-31b-it"
+    assert fallback._opts.extra_kwargs["max_completion_tokens"] <= 300
+    assert adapter._sticky is True
+
+
+def test_only_the_last_sentence_of_the_prompt_changes_from_day_to_day():
+    """Groq caches an exact prompt prefix and exempts cached tokens from its limits. The prompt
+    must be static: the date is its only changing part, and it comes last."""
+    one, two = prompt_block(CLINIC, date(2026, 12, 5)), prompt_block(CLINIC, date(2026, 12, 6))
+    cut = one.rindex("Today is")
+    assert one[:cut] == two[:cut] and one != two
+    assert re.search(r"\d{1,2}:\d{2}", one[cut:]) is None  # a date, never a clock time
 
 
 def test_the_prompt_forbids_speaking_beside_a_tool_and_restating_details():
