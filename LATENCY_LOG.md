@@ -106,3 +106,24 @@ agent runs next to the database.
 - **Groq ran out again at about 80 s** (about 25K tokens in 74 s); Gemma took over from turn 8 and cached
   4.5 to 5.3K of 5.6K input tokens. Gemma turns: no tool 1.9 s, tool 2.2 to 2.7 s.
 - Two gpt-oss turns spent 300 and 323 output tokens on 22 and 150 characters: hidden reasoning.
+
+### Call 6, 2026-12-06 02:53, 45 turns, 8.5 min, all on Gemma. Code: D-038 to D-044 live
+
+| stage | n | P50 | P95 | max |
+|---|---|---|---|---|
+| transcription_delay | 37 | 0.48 | 1.73 | 1.86 |
+| end_of_turn_delay | 37 | 0.66 | 1.73 | 1.86 |
+| llm_node_ttft | 33 | 0.68 | 1.28 | 1.90 |
+| tts_node_ttfb | 45 | 0.36 | 0.62 | 1.00 |
+| e2e_latency (32 of 45) | 32 | 2.41 | 4.02 | 5.62 |
+| heard_after | 43 | 2.41 | 5.62 | 22.73 |
+
+- Database: correct (one `cancelled`, one `rescheduled` into a new `booked` row, one earlier booking untouched).
+- No model switch, no stall: the longest first token was 1.9 s (D-043 and D-044 hold). The 8.5 min call used 168K input tokens, 97% cached.
+- heard_after 22.7 s and 20.0 s are not latency: they are the silence prompt (20 characters, no model request) measured from
+  the caller's last words. They must be excluded from heard_after statistics (open item).
+- Slow stretch: turns 26-33 had speech-to-text finals of 1.4 to 1.9 s (five in a row), adding about 1 s to those turns.
+- LLM first token rose from 0.4-0.6 s (early) to 0.9-1.9 s on some later turns; the worst two had `cached` 0 (cache miss).
+- Tool turns 2.1 to 3.5 s; the read-back arrives 2 to 2.5 s after the filler.
+- Floor of a plain turn: end-of-turn 0.6 + first token 0.5-0.7 + TTS 0.35-0.5 + about 0.3 = about 1.8 s.
+  Only overlapping stages (preemptive generation) can get below that.
