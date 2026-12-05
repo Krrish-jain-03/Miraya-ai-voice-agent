@@ -40,4 +40,30 @@ no words by design).
 
 ## After tuning
 
-(Add one section per change: what changed, the same table, and the delta against B1.)
+### After change 1 (D-038): endpointing max_delay 2.5 -> 1.2 s. Call 2026-12-06 01:14, 24 turns, Groq only
+
+| stage | B1 P50 | B1 P95 | now P50 | now P95 | now max |
+|---|---|---|---|---|---|
+| transcription_delay | 0.49 | 0.88 | 0.45 | 0.67 | 2.54 |
+| end_of_turn_delay | 0.89 | 2.50 | 0.72 | **1.20** | 2.55 |
+| llm_node_ttft | 0.46 | 0.93 | 0.45 | 0.66 | 0.66 |
+| tts_node_ttfb | 0.39 | 0.84 | 0.36 | 0.87 | 1.01 |
+| e2e_latency | 2.23 | 4.26 | **1.86** | **3.61** | 4.09 |
+
+- Turns with end_of_turn_delay >= 2.0 s: 6 of 21 -> 1 of 19. The one left is a slow speech-to-text final
+  (transcription_delay 2.54 s), not the turn detector.
+- No caller cut off during phone digits in this call (caller report: the only flaw was the 1 PM bug, D-039).
+- Delta: E2E P50 -0.37 s, P95 -0.65 s. Still 2.3x the 0.8 s target at the median.
+
+**Where the remaining 1.86 s goes (a normal reply turn):** end-of-turn 0.72 (of which STT final 0.45) +
+LLM first token 0.45 + TTS first byte 0.36 (0.3 to 1.0, the most variable) + about 0.3 s of plumbing.
+The two slowest turns (3.6 s, 4.1 s) are tool turns: the read-back is spoken by code after a database
+step. One Neon query costs 0.21 s from this laptop (`SELECT 1`), and `check_availability` costs
+0.65 s (three queries in a row). Part of that is the laptop-to-Neon distance and would shrink when the
+agent runs next to the database.
+
+**Next candidates, by expected gain:**
+1. Run the independent queries of one tool call together (`asyncio.gather` over the pool): 0.65 -> about 0.25 s per tool call.
+2. Preemptive generation back on: hides most of the 0.45 s LLM first token, but spends Groq tokens.
+3. `min_delay` 0.3 -> 0.2: about 0.1 s, small risk of cutting the caller off.
+4. TTS first-byte variance (0.3 to 1.0 s): check the Deepgram TTS connection reuse.
