@@ -33,6 +33,15 @@ def llm_totals(session: AgentSession) -> dict[str, int]:
     return {f: sum(getattr(u, f, 0) for u in usage) for f in USAGE_FIELDS}
 
 
+def _heard_after(heard: dict) -> dict:
+    """Seconds from the end of the caller's voice to this utterance's first audible audio. Unlike
+    the SDK's e2e_latency it exists for every utterance, including tool turns (D-041)."""
+    end, start = heard["user_end"], heard["agent_start"]
+    if end is None or start is None or start < end:
+        return {}
+    return {"heard_after": round(start - end, 3)}
+
+
 def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
     """One JSON line per turn: user-side fields are held until the agent's reply arrives.
 
@@ -45,7 +54,20 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
     seen = dict.fromkeys(USAGE_FIELDS, 0)  # totals at the previous reply
     turn = {"tools": 0, "requests": 0, "cancelled": 0}  # counts since the previous reply
     models: list[str] = []  # which LLMs served this turn: shows a Groq -> Gemma fallback (D-037)
+    heard = {"user_end": None, "agent_start": None}  # wall-clock seconds (D-041)
     path.parent.mkdir(parents=True, exist_ok=True)
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev) -> None:
+        if ev.new_state == "speaking":
+            heard.update(user_end=None, agent_start=None)  # a new user turn: forget the last one
+        elif ev.old_state == "speaking" and ev.new_state == "listening":
+            heard["user_end"] = ev.speech_timestamp or ev.created_at  # when the voice stopped
+
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev) -> None:
+        if ev.new_state == "speaking":
+            heard["agent_start"] = ev.created_at  # the first audible audio of this utterance
 
     @session.on("function_tools_executed")
     def _on_tools(ev) -> None:
@@ -75,6 +97,7 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
                 "ts": round(time.time(), 3),
                 **pending,
                 **pick(item.metrics, AGENT_FIELDS),
+                **_heard_after(heard),
                 **{name: totals[f] - seen[f] for f, name in USAGE_FIELDS.items()},
                 "llm_requests": turn["requests"],
                 "llm_cancelled": turn["cancelled"],

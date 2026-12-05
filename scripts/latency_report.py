@@ -11,6 +11,7 @@ from pathlib import Path
 
 STAGES = [
     "transcription_delay", "end_of_turn_delay", "llm_node_ttft", "tts_node_ttfb", "e2e_latency",
+    "heard_after",
 ]  # fmt: skip
 GAP_S = 180
 SLOW_END_OF_TURN_S = 2.0  # a turn the endpointing waited this long for: the caller felt unheard

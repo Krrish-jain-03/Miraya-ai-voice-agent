@@ -144,3 +144,32 @@ def test_the_models_that_served_each_turn_are_logged_so_a_fallback_is_visible(tm
     one, two = (json.loads(x) for x in log.read_text().splitlines())
     assert one["llm_models"] == ["openai/gpt-oss-120b"]
     assert two["llm_models"] == ["openai/gpt-oss-120b", "google/gemma-4-31b-it"]
+
+
+def test_heard_after_covers_tool_turns_the_sdk_e2e_misses(tmp_path):
+    """D-041: the caller's wait for each utterance, from the end of their voice to first audio."""
+    log = tmp_path / "metrics.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    st = SimpleNamespace
+    s.handlers["user_state_changed"](st(old_state="listening", new_state="speaking",
+                                        speech_timestamp=None, created_at=100.0))
+    s.handlers["user_state_changed"](st(old_state="speaking", new_state="listening",
+                                        speech_timestamp=103.0, created_at=103.6))  # backdated end
+    fire(s, "user", "cancel it", {})
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=104.0))  # the filler
+    fire(s, "assistant", "One moment", {})
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=105.5))  # the answer
+    fire(s, "assistant", "Cancelled", {})
+    first, second = (json.loads(x) for x in log.read_text().splitlines())
+    assert first["heard_after"] == 1.0 and second["heard_after"] == 2.5
+    assert "e2e_latency" not in first and "e2e_latency" not in second  # the SDK left it out
+
+
+def test_no_heard_after_without_a_user_turn(tmp_path):
+    log = tmp_path / "metrics.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    s.handlers["agent_state_changed"](SimpleNamespace(new_state="speaking", created_at=5.0))
+    fire(s, "assistant", "Hello, this is the clinic", {})  # the greeting: nobody spoke first
+    assert "heard_after" not in json.loads(log.read_text())
