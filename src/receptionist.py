@@ -20,6 +20,11 @@ from livekit.agents import (
     inference,
     llm,
 )
+from livekit.agents.llm.fallback_adapter import (
+    DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
+    FallbackLLMStream,
+)
+from livekit.agents.types import NOT_GIVEN
 from livekit.plugins import groq
 
 from db.migrate import clean_url
@@ -177,11 +182,47 @@ PRIMARY_MODEL = "google/gemma-4-31b-it"  # D-043: caches the prompt, no per-minu
 FALLBACK_MODEL = "openai/gpt-oss-120b"  # Groq: used only when Gemma fails before any reply
 
 
+FIRST_TOKEN_LIMIT_S = 4.0  # D-044: Gemma's normal first token is 0.4-1.5 s; one stalled 12.7 s
+
+
+class _FirstTokenStream(FallbackLLMStream):
+    """The adapter's own timeout is a socket-read timeout: a provider that keeps the connection
+    alive but sends no words never trips it. This one counts only words or a tool call, and a
+    model that has none by the deadline is treated as failed, so the adapter moves on."""
+
+    async def _try_generate(self, *, llm, check_recovery=False):
+        stream = super()._try_generate(llm=llm, check_recovery=check_recovery)
+        deadline = asyncio.get_running_loop().time() + FIRST_TOKEN_LIMIT_S
+        started = False
+        try:
+            while True:
+                wait = None if started else max(0.0, deadline - asyncio.get_running_loop().time())
+                try:
+                    chunk = await asyncio.wait_for(anext(stream), wait)
+                except StopAsyncIteration:
+                    return
+                delta = chunk.delta
+                started = started or bool(delta and (delta.content or delta.tool_calls))
+                yield chunk
+        finally:
+            await stream.aclose()
+
+
+class _FirstTokenAdapter(llm.FallbackAdapter):
+    def chat(self, *, chat_ctx, tools=None, conn_options=DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
+             parallel_tool_calls=NOT_GIVEN, tool_choice=NOT_GIVEN, extra_kwargs=NOT_GIVEN):
+        return _FirstTokenStream(
+            self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options,
+            parallel_tool_calls=parallel_tool_calls, tool_choice=tool_choice,
+            extra_kwargs=extra_kwargs,
+        )  # fmt: skip
+
+
 def make_session_llm() -> llm.FallbackAdapter:
     """Gemma on LiveKit Inference first; Groq when a Gemma request fails before any reply (429,
     timeout, 5xx). Sticky: once a call moves to Groq it stays there, so the caller never hears
     the two models take turns. Each call builds its own adapter, so every call starts on Gemma."""
-    return llm.FallbackAdapter([make_llm(PRIMARY_MODEL), make_llm(FALLBACK_MODEL)], sticky=True)
+    return _FirstTokenAdapter([make_llm(PRIMARY_MODEL), make_llm(FALLBACK_MODEL)], sticky=True)
 
 
 @dataclass

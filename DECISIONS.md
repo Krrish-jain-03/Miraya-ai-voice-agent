@@ -409,3 +409,13 @@ Template:
 - **Alternatives rejected:** Keeping Groq first (the limit is hit in every call over 2 minutes); paying for Groq Dev tier (breaks the free-tier rule); dropping Groq entirely (no safety net).
 - **Why:** A call should stay on one model from start to end. Gemma has no per-minute cliff here, caches the static prompt, and costs about $0.014 per call. It passed 8 of 9 core scenarios (D-037).
 - **Measurable impact:** To verify on the next live call: no model switch (`llm_models` one entry), `llm_cached_tokens` high from turn 2, tool-turn `heard_after` at or below 2.7 s. Cost: LiveKit Inference credit instead of Groq quota; Groq quota is now free for scenario runs.
+
+## D-044: A primary model with no first words in 4 s is replaced by the fallback
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 5)
+- **Evidence:** Call 5 (02:33): one Gemma turn had `llm_node_ttft` 12.7 s and a 14.3 s wait for the caller, with no error, no cancelled request and no switch to Groq. Gemma's normal first token is 0.4-1.5 s. The SDK's `FallbackAdapter(attempt_timeout=5)` is an httpx read timeout between bytes, so a provider that keeps the connection alive but sends no words never trips it.
+- **Decision:** `_FirstTokenAdapter` / `_FirstTokenStream` wrap each attempt: if no text or tool call has arrived within `FIRST_TOKEN_LIMIT_S` (4.0 s), the attempt is cancelled and the adapter treats it as failed, so the next model (Groq) answers. After the first words there is no deadline.
+- **Alternatives rejected:** Lowering `attempt_timeout` (does not fire on a live connection); a global turn timeout (also cuts a slow but healthy tool turn); retrying Gemma (a stall often repeats).
+- **Why:** A 12 s silence on a phone call reads as a dead line; 4 s costs the caller one slow turn at most, and normal turns finish in under 1.5 s with a wide margin.
+- **Measurable impact:** 1 test (stalled primary replaced, prompt primary untouched). Trade-off: sticky mode keeps the call on Groq after a switch, and Groq's 8K per minute limit then applies. Verify: `llm_node_ttft` max in the next calls stays under about 5 s.

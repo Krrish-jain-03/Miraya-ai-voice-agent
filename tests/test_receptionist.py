@@ -744,3 +744,48 @@ def test_silence_checks_are_capped_per_call():
     assert [t for t, _ in s.said].count("Are you still there?") == 2 and not s.shut_down
     state(away)  # a third silence never loops: the call ends
     assert s.shut_down
+
+
+class _FakeStream(llm.LLMStream):
+    def __init__(self, parent, *, delay, text, **kw):
+        super().__init__(parent, **kw)
+        self._delay, self._text = delay, text
+
+    async def _run(self):
+        await asyncio.sleep(self._delay)
+        self._event_ch.send_nowait(llm.ChatChunk(
+            id="x", delta=llm.ChoiceDelta(role="assistant", content=self._text)))  # fmt: skip
+
+
+class _FakeLLM(llm.LLM):
+    def __init__(self, name, delay):
+        super().__init__()
+        self._name, self._delay = name, delay
+
+    @property
+    def model(self):
+        return self._name
+
+    def chat(self, *, chat_ctx, tools=None, conn_options=None, **kw):
+        return _FakeStream(self, delay=self._delay, text=self._name, chat_ctx=chat_ctx,
+                           tools=tools or [], conn_options=conn_options)  # fmt: skip
+
+
+async def _reply(adapter):
+    stream = adapter.chat(chat_ctx=llm.ChatContext())
+    return "".join([c.delta.content async for c in stream if c.delta and c.delta.content])
+
+
+def test_a_primary_that_sends_no_words_in_time_is_replaced(monkeypatch):
+    """D-044: Gemma kept the connection open and sent nothing for 12.7 s on a live call."""
+    import receptionist
+
+    monkeypatch.setattr(receptionist, "FIRST_TOKEN_LIMIT_S", 0.2)
+
+    async def go():
+        backup = _FakeLLM("backup", 0.0)
+        slow = receptionist._FirstTokenAdapter([_FakeLLM("stalled", 5.0), backup], sticky=True)
+        fast = receptionist._FirstTokenAdapter([_FakeLLM("fast", 0.0), backup], sticky=True)
+        return await asyncio.wait_for(_reply(slow), 3), await _reply(fast)
+
+    assert asyncio.run(go()) == ("backup", "fast")  # a prompt primary is left alone
