@@ -79,14 +79,26 @@ def parse_day(text: str, today: date) -> date:
 TIME_HELP = "I could not understand that time. Ask the caller for it again, e.g. 10 AM or 2:30 PM."
 
 
-def parse_time(text: str) -> time:
-    """Accepts 10:00, 14:30, 10, 10 am, 2:30 pm. The read-back repeats it as AM/PM."""
+AMPM_HELP = "That time could be AM or PM. Ask the caller: AM or PM?"
+
+
+def parse_time(text: str, clinic: Clinic | None = None) -> time:
+    """Accepts 10:00, 14:30, 10, 10 am, 2:30 pm. The read-back repeats it as AM/PM.
+
+    A bare 1-12 has no AM/PM: it means the reading that falls inside the clinic's hours (a bare
+    "1" was read as 1 AM and the caller heard "no slot at 1 PM"). Both fit: the caller is asked."""
     m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\.?", text.strip().lower())
     if not m:
         raise ValueError(TIME_HELP)
     hour, minute, half = int(m[1]), int(m[2] or 0), m[3]
     if half:
         hour = hour % 12 + (12 if half == "p" else 0)
+    elif 1 <= hour <= 12 and clinic and clinic.opens and clinic.closes:
+        fits = [t for t in (time(hour % 12, minute), time(hour % 12 + 12, minute))
+                if clinic.opens <= t < clinic.closes]  # fmt: skip
+        if len(fits) == 2:
+            raise ValueError(AMPM_HELP)
+        hour = (fits or [time(hour, minute)])[0].hour  # neither fits: "outside hours" says so
     if hour > 23 or minute > 59:
         raise ValueError(TIME_HELP)
     return time(hour, minute)
@@ -111,7 +123,7 @@ async def availability_text(db, clinic, specialty, day, doctor=None, now=None, a
     """Can the caller have this? Always says why not and offers the nearest valid options."""
     doc = resolve_doctor(clinic, doctor) if doctor else None
     spec = doc.specialty if doc else resolve_specialty(clinic, specialty)
-    when = parse_time(at_time) if at_time else None
+    when = parse_time(at_time, clinic) if at_time else None
     result = await diagnose(db, clinic, day, when, spec, doc, now or datetime.now(UTC))
     return result.text()
 

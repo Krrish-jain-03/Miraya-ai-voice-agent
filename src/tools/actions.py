@@ -115,7 +115,7 @@ async def _pick_doctor(db, clinic, spec, day, start, now):
 async def prepare_booking(
     db, clinic: Clinic, specialty, doctor, day: date, at_time, patient_name, phone, now=None
 ) -> PendingAction:
-    start = parse_time(at_time)
+    start = parse_time(at_time, clinic)
     doc = resolve_doctor(clinic, doctor) if doctor else None
     spec = doc.specialty if doc else resolve_specialty(clinic, specialty)
     if doc and specialty and spec.lower() not in specialty.lower():
@@ -164,7 +164,7 @@ async def prepare_reschedule(
 ) -> PendingAction:
     phone = good_phone(phone)
     appt = await _owned(db, phone, booking_code)
-    start = parse_time(at_time)
+    start = parse_time(at_time, clinic)
     doc = resolve_doctor(clinic, doctor) if doctor else clinic.doctors[appt.doctor]
     if doc.specialty != appt.specialty:
         raise ValueError(f"This is a {appt.specialty} appointment; {doc.name} is {doc.specialty}.")

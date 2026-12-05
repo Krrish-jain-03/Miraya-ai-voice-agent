@@ -102,7 +102,7 @@ def fill(obj, tokens: dict[str, str]):
 
 
 def when(clinic, day: str, at: str) -> tuple:
-    return parse_day(day, today_in(clinic)), parse_time(at)
+    return parse_day(day, today_in(clinic)), parse_time(at, clinic)
 
 
 async def final_rows(pool) -> set[tuple]:

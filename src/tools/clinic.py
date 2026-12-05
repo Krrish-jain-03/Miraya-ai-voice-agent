@@ -41,6 +41,8 @@ class Clinic:
     policy_note: str = ""
     window_days: int = 30  # the farthest day a caller may book
     min_lead_minutes: int = 15  # a slot must start at least this long from now
+    opens: time | None = None  # earliest doctor shift start and latest end, from the schedule rows:
+    closes: time | None = None  # they tell "1" (1 PM) from 1 AM when the caller gives no AM/PM
 
     @property
     def specialties(self) -> tuple[str, ...]:
@@ -99,6 +101,8 @@ async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
                            r["qualifications"] or "", words.get(r["name"], ""))
          for r in docs},
         c["policy_note"] or "", c["window_days"], c["min_lead_minutes"],
+        min((r["start_time"] for r in hours), default=None),
+        max((r["end_time"] for r in hours), default=None),
     )  # fmt: skip
 
 

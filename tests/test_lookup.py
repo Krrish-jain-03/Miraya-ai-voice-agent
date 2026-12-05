@@ -6,7 +6,7 @@ from datetime import date, datetime, time
 import pytest
 from dbutil import NOW, jan, run_db, seeded_schema
 
-from tools.clinic import route_condition, weekly_hours
+from tools.clinic import Clinic, route_condition, weekly_hours
 from tools.lookup import (
     appointments_text,
     availability_text,
@@ -113,6 +113,26 @@ def test_dates_and_times_are_spoken_naturally():
 )  # fmt: skip
 def test_times_are_understood(said, expected):
     assert parse_time(said) == expected
+
+
+def _open_10_to_8():
+    return Clinic(1, "C", "Asia/Kolkata", {}, opens=time(10), closes=time(20))
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [("1", time(13)), ("1:00", time(13)), ("5:30", time(17, 30)), ("10", time(10)),
+     ("12", time(12)), ("9", time(9)), ("1 am", time(1)), ("13:00", time(13))],
+)  # fmt: skip
+def test_a_bare_hour_means_the_reading_inside_clinic_hours(said, expected):
+    """Live call 2026-12-06: "1" became 1:00 AM and the caller heard "no slot at 1 PM"."""
+    assert parse_time(said, _open_10_to_8()) == expected  # "9": neither fits, stays 9 AM
+
+
+def test_a_bare_hour_that_fits_both_ways_asks_am_or_pm():
+    all_day = Clinic(1, "C", "Asia/Kolkata", {}, opens=time(0), closes=time(23, 59))
+    with pytest.raises(ValueError, match="AM or PM"):
+        parse_time("1", all_day)
 
 
 @pytest.mark.parametrize("said", ["", "noon-ish", "25:00", "10:75"])
