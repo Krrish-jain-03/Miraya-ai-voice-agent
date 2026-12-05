@@ -88,3 +88,21 @@ agent runs next to the database.
 - 8 of 17 turns have no e2e (every tool turn): we cannot see what the caller waited for in the turns that matter most.
 - Tool turns use 2 LLM requests (LLM, tool, LLM): 3.0 to 5.2K input tokens each. The cancel flow chains
   find_my_appointments, then prepare_cancel, so it pays the LLM first token twice.
+
+### Call 4, 2026-12-06 02:15, 18 turns: book, change the day before confirming. Code: D-038 to D-042 live
+
+| stage | n | P50 | P95 | max |
+|---|---|---|---|---|
+| transcription_delay | 13 | 0.53 | 0.70 | 0.74 |
+| end_of_turn_delay | 13 | 0.68 | 1.20 | 1.20 |
+| llm_node_ttft | 11 | 0.46 | 1.51 | 1.51 |
+| tts_node_ttfb | 18 | 0.36 | 0.87 | 2.33 |
+| e2e_latency (9 of 18) | 9 | 2.23 | 6.54 | 6.54 |
+| heard_after (new, D-041) | 17 | 2.45 | 4.89 | 6.55 |
+
+- Caller report: smooth, best call so far. No turn waited 2 s for end of turn (0 of 13).
+- First `heard_after` baseline. Turns with no tool call: 1.4 to 2.4 s (about 1.9 s median). Tool turns: first sound
+  (the filler) 2.2 to 3.1 s after the caller stopped; one filler took 4.9 s (TTS first byte 2.3 s).
+- **Groq ran out again at about 80 s** (about 25K tokens in 74 s); Gemma took over from turn 8 and cached
+  4.5 to 5.3K of 5.6K input tokens. Gemma turns: no tool 1.9 s, tool 2.2 to 2.7 s.
+- Two gpt-oss turns spent 300 and 323 output tokens on 22 and 150 characters: hidden reasoning.
