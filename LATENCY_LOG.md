@@ -67,3 +67,24 @@ agent runs next to the database.
 2. Preemptive generation back on: hides most of the 0.45 s LLM first token, but spends Groq tokens.
 3. `min_delay` 0.3 -> 0.2: about 0.1 s, small risk of cutting the caller off.
 4. TTS first-byte variance (0.3 to 1.0 s): check the Deepgram TTS connection reuse.
+
+### Call 3, 2026-12-06 01:51, 17 turns: book in the morning, then cancel. Code: D-038, D-039, D-040 live
+
+| stage | P50 | P95 | max |
+|---|---|---|---|
+| transcription_delay | 0.61 | 1.37 | 1.77 |
+| end_of_turn_delay | 0.70 | 1.37 | 1.77 |
+| llm_node_ttft | 0.58 | 0.90 | 1.67 |
+| tts_node_ttfb | 0.41 | 0.91 | 0.94 |
+| e2e_latency (9 of 17 turns) | 2.56 | 4.69 | 4.69 |
+
+- Result in the database: correct (booked MRC-8634, then status `cancelled`).
+- No turn waited 2 s for end of turn (D-038 holds), but end_of_turn now equals transcription_delay: the speech-to-text
+  final is the wait, not the turn detector. STT final was slow on digit turns (1.37, 1.77 s).
+- **Groq ran out mid-call.** 26K tokens in the first 114 s (about 13.7K per minute against the 8K limit): the switch to
+  Gemma happened at 114 s, and that turn paid for the failed Groq attempt (llm ttft 1.67 s, e2e 2.85 s).
+  Groq cannot hold a call longer than about 2 minutes at this prompt size (no cache, D-036).
+- 2 turns on gpt-oss ended at exactly 300 output tokens for 27 to 37 spoken characters: hidden reasoning hit the cap.
+- 8 of 17 turns have no e2e (every tool turn): we cannot see what the caller waited for in the turns that matter most.
+- Tool turns use 2 LLM requests (LLM, tool, LLM): 3.0 to 5.2K input tokens each. The cancel flow chains
+  find_my_appointments, then prepare_cancel, so it pays the LLM first token twice.
