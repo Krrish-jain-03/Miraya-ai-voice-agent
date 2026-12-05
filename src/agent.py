@@ -7,8 +7,10 @@ from dotenv import load_dotenv
 from livekit.agents import (
     AgentServer,
     AgentSession,
+    APIConnectOptions,
     CloseEvent,
     JobContext,
+    SessionConnectOptions,
     TurnHandlingOptions,
     cli,
     inference,
@@ -45,7 +47,15 @@ async def entrypoint(ctx: JobContext) -> None:
             # barge-in via VAD (no cloud quota); a coughed "uh" or a breath must not cut the
             # agent off, so an interruption needs 0.7 s of sound AND at least 2 transcribed words
             interruption={"enabled": True, "mode": "vad", "min_duration": 0.7, "min_words": 2},
+            # D-036: bounded. The default (3 attempts per turn, up to 10 s of speech) started a
+            # full-context Groq request on every early transcript and threw it away when the
+            # words changed. One attempt, short replies only ("yes", "Tuesday", "5 pm"): those
+            # keep the latency win and rarely change. A reused attempt costs nothing extra.
+            preemptive_generation={"enabled": True, "max_retries": 1, "max_speech_duration": 5.0},
         ),
+        # D-036: one retry, not three. A daily-limit 429 never succeeds on retry, and a retry
+        # after a read timeout pays for the whole prompt again.
+        conn_options=SessionConnectOptions(llm_conn_options=APIConnectOptions(max_retry=1)),
     )
     attach_metrics_logger(session)
     attach_silence_guard(session)

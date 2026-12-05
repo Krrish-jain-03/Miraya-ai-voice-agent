@@ -117,11 +117,11 @@ def call(agent, name, ctx, **kwargs):
 def test_prompt_block_holds_clinic_data_and_todays_date_but_no_date_format_rules():
     text = prompt_block(CLINIC, date(2026, 11, 29))
     assert "Test Clinic" in text and "Closed on Sundays." in text
-    assert (
-        "Dental consultation (15 min) for fever, weakness: Dr. A (she/her), 300 rupees, works"
-        in text
-    )
-    assert "Skin consultation (15 min) for acne: Dr. B (he/him), 400 rupees" in text
+    assert "Dental consultation (15 min): Dr. A (she/her), 300 rupees, works" in text
+    assert "Skin consultation (15 min): Dr. B (he/him), 400 rupees" in text
+    # D-036: condition lists are routed by find_doctor_for in code, never re-sent in the prompt
+    assert "fever" not in text and "acne" not in text
+    assert text.endswith("Today is Sunday 29 November 2026.")  # the only daily change goes last
     assert "works Monday to Saturday, 8:00 AM to 11:00 AM" in text
     assert "Today is Sunday 29 November 2026." in text
     assert "YYYY" not in text and "YYYY" not in BASE_INSTRUCTIONS  # never ask callers for a format
@@ -134,8 +134,15 @@ def test_tools_are_registered_with_strict_schemas_within_the_token_budget():
     assert set(by_name) == TOOLS
     assert all(f["strict"] and f["parameters"]["additionalProperties"] is False
                for f in by_name.values())  # fmt: skip
-    # Re-sent on EVERY request against Groq's 8K tokens/minute: about 700 tokens at this size.
+    # Re-sent on EVERY request against Groq's 8K tokens/minute: about 900 tokens at this size.
     assert len(json.dumps(schemas)) < 4200
+
+
+def test_static_prompt_stays_within_budget_and_holds_no_clinic_data():
+    # D-036: about 590 tokens, re-sent on every request; clinic names come from data (rule 9)
+    assert len(BASE_INSTRUCTIONS) < 2900
+    for word in ("Dental", "Skin", "Hair", "root canal", "PRP"):
+        assert word not in BASE_INSTRUCTIONS
 
 
 def run_guarded(fn, error=None):

@@ -50,19 +50,17 @@ BASE_INSTRUCTIONS = (
     "a date or time format. Never change or round a time the caller gave. Never guess "
     "availability: use check_availability, and pass at_time when the caller named a time (its "
     "listed times are only samples, never the full list). "
-    "BOOKING: every booking is a consultation with one specialty (Dental, Skin or Hair). If "
-    "the caller describes a condition, call find_doctor_for with it: it names the specialty, "
-    "never guess one. A procedure (root canal, scaling, peel, PRP, laser) is never booked, so "
-    "offer that specialty's consultation instead. As soon as you know the specialty and the "
-    "day, call check_availability before asking anything else; it returns a result code and "
-    "the nearest options, so say why a time is not available and offer those options. Then "
-    "collect the time, the patient's name and phone number (a doctor only if the caller names "
-    "one), and call prepare_booking. "
+    "BOOKING: every booking is a consultation with one specialty. If the caller describes a "
+    "condition, call find_doctor_for with it: it names the specialty, never guess one. A "
+    "procedure is never booked: offer that specialty's consultation instead. As soon as you "
+    "know the specialty and the day, call check_availability before asking anything else, then "
+    "say why a time is not available and offer the options it gives. Then collect the time, "
+    "the patient's name and phone number (a doctor only if the caller names one), and call "
+    "prepare_booking. "
     "To cancel or move: ask only for the phone number and the day (or the booking code), "
     "call find_my_appointments, then prepare_cancel or prepare_reschedule with the booking "
-    "code. Never ask the caller to "
-    "confirm a booking, cancellation or move yourself: the prepare tool does that. "
-    "A prepare tool speaks the read-back itself, so say nothing after it and wait for the caller. "
+    "code. A prepare tool speaks the read-back and asks for the confirmation itself, so never "
+    "ask the caller to confirm, and say nothing after it. "
     "If the caller corrects anything, call the prepare tool again with the corrected details; "
     "never restate details yourself. Only after a clear yes to the read-back call "
     "confirm_pending. If they say no or never mind, call discard_pending. "
@@ -71,11 +69,10 @@ BASE_INSTRUCTIONS = (
     "say the booking code it gives, digit by digit. When the caller says they need nothing "
     "else, says goodbye or asks you to end the call, call end_call and write no words; never "
     "say goodbye yourself. "
-    "OTHER QUESTIONS: answer from the clinic facts below (specialties, fees, doctors, working "
-    "hours, clinic rules) and your tools (check_availability for free times); after a check, "
-    "tell the caller the result first. Answer the part you can. For anything else (insurance, "
-    "reports, medical advice) say exactly: 'I don't have that information, but the clinic's "
-    "front desk can help with it. Would you like to book an appointment?' Nobody can be "
+    "OTHER QUESTIONS: answer from the clinic facts below and check_availability; after a "
+    "check, tell the caller the result first. Answer the part you can. For anything else "
+    "(insurance, reports, medical advice) say exactly: 'I don't have that information, but the "
+    "clinic's front desk can help with it. Would you like to book an appointment?' Nobody can be "
     "connected to this call, so never offer to connect or transfer the caller."
 )
 DOWN_NOTICE = (
@@ -181,17 +178,20 @@ async def open_call() -> tuple[asyncpg.Pool, Clinic]:
 
 
 def prompt_block(clinic: Clinic, today: date) -> str:
-    """Clinic facts and today's date. Resolving 'monday' or 'the 15th' is done by code, not here."""
+    """Clinic facts and today's date. Resolving 'monday' or 'the 15th' is done by code, not here.
+
+    Condition lists are left out (D-036): find_doctor_for routes conditions in code, and this
+    block is re-sent on every request. The date goes last and changes once a day, so the
+    prefix before it stays identical and Groq's prompt cache can serve it."""
     lines = []
     for spec in clinic.specialties:
         docs = clinic.doctors_in(spec)
-        tags = dict.fromkeys(t for d in docs for t in d.conditions)  # the union, in order
         who = "; ".join(
             f"{d.name}" + (f" ({d.pronouns})" if d.pronouns else "")
             + f", {d.fee} rupees" + (f", works {d.hours}" if d.hours else "")
             for d in docs
         )
-        lines.append(f"{spec} consultation ({SLOT_MINUTES} min) for {', '.join(tags)}: {who}")
+        lines.append(f"{spec} consultation ({SLOT_MINUTES} min): {who}")
     note = f" {clinic.policy_note}" if clinic.policy_note else ""
     return (f"Clinic: {clinic.name}.{note} Specialties: {' | '.join(lines)}. "
             f"Today is {say_date(today)} {today.year}.")  # fmt: skip
@@ -458,8 +458,8 @@ class Receptionist(Agent):
         doctor: str | None = None,
         at_time: str | None = None,
     ) -> str:
-        """Free times and, if not free, the reason and nearest options. specialty: Dental, Skin
-        or Hair. day: as the caller said. doctor: only if named. at_time: a time they named."""
+        """Free times and, if not free, the reason and nearest options. specialty: one from the
+        clinic facts. day: as the caller said. doctor: only if named. at_time: a time they named."""
         return await guarded(
             ctx,
             lambda p, c: availability_text(

@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from livekit import rtc  # noqa: E402
 from livekit.agents.llm import ChatMessage  # noqa: E402
+from livekit.agents.metrics import LLMMetrics  # noqa: E402
 
 from metrics_logger import attach_metrics_logger, pick  # noqa: E402
 
@@ -16,6 +18,8 @@ class FakeSession:
     def __init__(self):
         self.handlers = {}
         self.llm_in = self.llm_out = 0  # running totals, like AgentSession.usage
+        self.llm_cached = self.llm_reasoning = 0
+        self.llm = rtc.EventEmitter()  # the LLM plugin emits per-request metrics_collected
 
     def on(self, name):
         def register(fn):
@@ -27,7 +31,8 @@ class FakeSession:
     @property
     def usage(self):
         llm = SimpleNamespace(type="llm_usage", input_tokens=self.llm_in,
-                              output_tokens=self.llm_out)  # fmt: skip
+                              output_tokens=self.llm_out, input_cached_tokens=self.llm_cached,
+                              output_reasoning_tokens=self.llm_reasoning)  # fmt: skip
         stt = SimpleNamespace(type="stt_usage", input_tokens=999, output_tokens=999)  # ignored
         return SimpleNamespace(model_usage=[llm, stt])
 
@@ -56,7 +61,8 @@ def test_one_line_per_turn_numbers_only(tmp_path):
     assert rec["transcription_delay"] == 0.123 and rec["e2e_latency"] == 0.9
     assert set(rec) == {"ts", "transcription_delay", "end_of_turn_delay", "llm_node_ttft",
                         "tts_node_ttfb", "e2e_latency", "llm_input_tokens", "llm_output_tokens",
-                        "tool_calls", "reply_chars", "interrupted"}  # fmt: skip
+                        "llm_cached_tokens", "llm_reasoning_tokens", "llm_requests",
+                        "llm_cancelled", "tool_calls", "reply_chars", "interrupted"}  # fmt: skip
 
 
 def test_pending_cleared_between_turns(tmp_path):
@@ -92,3 +98,30 @@ def test_tokens_are_per_turn_deltas_and_tool_calls_are_counted_then_reset(tmp_pa
     assert (two["llm_input_tokens"], two["llm_output_tokens"], two["tool_calls"]) == (4400, 90, 1)
     assert (three["llm_input_tokens"], three["tool_calls"]) == (0, 0)  # deltas, not running totals
     assert "prepare_booking" not in raw and "9876543210" not in raw  # no names, no arguments
+
+
+def llm_request(session, cancelled=False):
+    m = LLMMetrics(label="groq", request_id="r", timestamp=0.0, duration=0.1, ttft=0.1,
+                   cancelled=cancelled, completion_tokens=0, prompt_tokens=0,
+                   prompt_cached_tokens=0, total_tokens=0, tokens_per_second=0.0)  # fmt: skip
+    session.llm.emit("metrics_collected", m)
+
+
+def test_cached_reasoning_requests_and_cancelled_are_logged_per_turn(tmp_path):
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    llm_request(s, cancelled=True)  # a request aborted mid-stream: no usage, but it is counted
+    llm_request(s)
+    s.llm_in, s.llm_cached, s.llm_out, s.llm_reasoning = 2000, 1500, 120, 100
+    fire(s, "assistant", "hello", {})
+    llm_request(s)
+    s.llm_in, s.llm_cached, s.llm_out, s.llm_reasoning = 4100, 3500, 150, 120
+    fire(s, "assistant", "again", {})
+
+    one, two = (json.loads(x) for x in log.read_text().splitlines())
+    assert (one["llm_requests"], one["llm_cancelled"]) == (2, 1)
+    assert (one["llm_cached_tokens"], one["llm_reasoning_tokens"]) == (1500, 100)
+    assert (two["llm_requests"], two["llm_cancelled"]) == (1, 0)  # counts reset each turn
+    assert (two["llm_input_tokens"], two["llm_cached_tokens"]) == (2100, 2000)
+    assert two["llm_reasoning_tokens"] == 20
