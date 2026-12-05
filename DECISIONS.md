@@ -399,3 +399,13 @@ Template:
 - **Alternatives rejected:** Keeping the lookup and trimming tokens (the second model request remains); picking the first of several matches (could cancel the wrong visit); making the model pass a code it has not been given.
 - **Why:** The lookup is deterministic, so code can do it inside the tool; the model hop only copied a value. The safety gate is unchanged: the read-back is spoken and `confirm_pending` still needs a clear yes, and ownership is still checked by phone.
 - **Measurable impact:** Expected: one fewer LLM request (about 0.5-1.5 s and 2-4K tokens) on every cancel or move. New tests: found by phone+day for both tools, another phone sees nothing, two matches are listed, no identifier is refused. Verify with `heard_after` on the next cancel in a live call.
+
+## D-043: Gemma 4 31B is the primary model, Groq gpt-oss-120b the fallback
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 4)
+- **Evidence:** Calls 3 and 4: Groq ran out of its 8K tokens-per-minute within 80-115 s both times (no prompt cache on our key, 13-20K tokens per minute), so every call changed model mid-call and one turn paid for the failed attempt (llm ttft 1.5-1.7 s). On Gemma, 4.5-5.3K of 5.6K input tokens were cached; its tool turns took 2.2-2.7 s against 3.1-4.9 s on Groq. gpt-oss spent its whole 300-token cap on hidden reasoning in 3 turns.
+- **Decision:** `make_session_llm` orders the adapter `[Gemma, Groq]`, still sticky. Gemma is served by LiveKit Inference; Groq remains as the fallback when Gemma fails before any reply.
+- **Alternatives rejected:** Keeping Groq first (the limit is hit in every call over 2 minutes); paying for Groq Dev tier (breaks the free-tier rule); dropping Groq entirely (no safety net).
+- **Why:** A call should stay on one model from start to end. Gemma has no per-minute cliff here, caches the static prompt, and costs about $0.014 per call. It passed 8 of 9 core scenarios (D-037).
+- **Measurable impact:** To verify on the next live call: no model switch (`llm_models` one entry), `llm_cached_tokens` high from turn 2, tool-turn `heard_after` at or below 2.7 s. Cost: LiveKit Inference credit instead of Groq quota; Groq quota is now free for scenario runs.

@@ -36,7 +36,7 @@ server = AgentServer()
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
     state = CallState(ready=asyncio.create_task(open_call()))  # DB connects while models load
-    model = make_session_llm()  # Groq, then Gemma on LiveKit Inference (D-037)
+    model = make_session_llm()  # Gemma on LiveKit Inference, then Groq (D-043)
 
     @model.on("llm_availability_changed")
     def _on_llm_switch(ev) -> None:  # a model name only: no call content

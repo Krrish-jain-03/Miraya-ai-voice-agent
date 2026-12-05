@@ -465,17 +465,17 @@ def test_livekit_inference_models_get_the_same_caps_and_their_lowest_reasoning(
     assert opts.get("reasoning_effort") == effort  # Gemma: any value at all turns reasoning ON
 
 
-def test_the_session_llm_is_groq_then_gemma_and_sticky(monkeypatch):
-    """D-037: Groq serves calls; Gemma on LiveKit Inference takes over when Groq fails, with
-    the same caps. Sticky keeps a call on Gemma once it has switched."""
+def test_the_session_llm_is_gemma_then_groq_and_sticky(monkeypatch):
+    """D-043: Gemma on LiveKit Inference serves calls; Groq takes over when Gemma fails, with
+    the same caps. Sticky keeps a call on Groq once it has switched."""
     for k, v in (("GROQ_API_KEY", "g"), ("LIVEKIT_API_KEY", "k"), ("LIVEKIT_API_SECRET", "s"),
                  ("LIVEKIT_URL", "wss://x")):  # fmt: skip
         monkeypatch.setenv(k, v)
     adapter = make_session_llm()
     primary, fallback = adapter._llm_instances
-    assert primary.model == "openai/gpt-oss-120b" and primary._opts.reasoning_effort == "low"
-    assert fallback.model == "google/gemma-4-31b-it"
-    assert fallback._opts.extra_kwargs["max_completion_tokens"] <= 300
+    assert primary.model == "google/gemma-4-31b-it"
+    assert primary._opts.extra_kwargs["max_completion_tokens"] <= 300
+    assert fallback.model == "openai/gpt-oss-120b" and fallback._opts.reasoning_effort == "low"
     assert adapter._sticky is True
 
 

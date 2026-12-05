@@ -173,14 +173,15 @@ def make_llm(model: str = "openai/gpt-oss-120b") -> llm.LLM:
     )  # fmt: skip
 
 
-FALLBACK_MODEL = "google/gemma-4-31b-it"  # D-037: 8/9 core scenarios; LiveKit-hosted
+PRIMARY_MODEL = "google/gemma-4-31b-it"  # D-043: caches the prompt, no per-minute cliff (D-037)
+FALLBACK_MODEL = "openai/gpt-oss-120b"  # Groq: used only when Gemma fails before any reply
 
 
 def make_session_llm() -> llm.FallbackAdapter:
-    """Groq first; Gemma on LiveKit Inference when a Groq request fails before any reply (429,
-    timeout, 5xx). Sticky: once a call moves to Gemma it stays there, so the caller never hears
-    the two models take turns. Each call builds its own adapter, so every call starts on Groq."""
-    return llm.FallbackAdapter([make_llm(), make_llm(FALLBACK_MODEL)], sticky=True)
+    """Gemma on LiveKit Inference first; Groq when a Gemma request fails before any reply (429,
+    timeout, 5xx). Sticky: once a call moves to Groq it stays there, so the caller never hears
+    the two models take turns. Each call builds its own adapter, so every call starts on Gemma."""
+    return llm.FallbackAdapter([make_llm(PRIMARY_MODEL), make_llm(FALLBACK_MODEL)], sticky=True)
 
 
 @dataclass
