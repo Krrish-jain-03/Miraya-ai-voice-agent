@@ -239,3 +239,32 @@ def test_a_pending_action_expires_and_needs_a_delivered_read_back():
     p.speech = Speech(True, True)
     assert not p.delivered()  # the caller cut it off: a "yes" must not count
     assert not p.expired(p.created + 89) and p.expired(p.created + 91)
+
+
+def test_cancel_and_move_find_the_appointment_by_phone_and_day_without_a_lookup(db):
+    """D-042: one tool call, not find_my_appointments then a second model request, then prepare."""
+
+    async def fn(p, clinic):
+        await booked(p, clinic)
+        cancel = await prepare_cancel(p, clinic, None, ASHA, MON)
+        move = await prepare_reschedule(
+            p, clinic, None, ASHA, TUE, "10:30", None, NOW, current_day=MON)  # fmt: skip
+        return cancel, move
+
+    cancel, move = run(db, fn)
+    assert cancel.readback.startswith("cancel the Dental consultation with Dr. Priya Joshi")
+    assert move.readback.startswith("move the Dental consultation from Monday 6 January")
+
+
+def test_finding_by_day_never_touches_someone_elses_appointment_or_guesses(db):
+    async def fn(p, clinic):
+        await booked(p, clinic)
+        await booked(p, clinic, at="12:00")  # the same caller, the same day: two matches
+        with pytest.raises(ValueError, match="No booked appointment matches"):
+            await prepare_cancel(p, clinic, None, BALA, MON)  # another phone sees nothing
+        with pytest.raises(ValueError, match="More than one appointment matches"):
+            await prepare_cancel(p, clinic, None, ASHA, MON)  # asks which, never picks
+        with pytest.raises(ValueError, match="day of the appointment or its booking code"):
+            await prepare_cancel(p, clinic, None, ASHA, None)  # nothing to find it by
+
+    run(db, fn)

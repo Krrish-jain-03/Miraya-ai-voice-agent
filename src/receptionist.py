@@ -58,9 +58,11 @@ BASE_INSTRUCTIONS = (
     "say why a time is not available and offer the options it gives. Then collect the time, "
     "the patient's name and phone number (a doctor only if the caller names one), and call "
     "prepare_booking. "
-    "To cancel or move: ask only for the phone number and the day (or the booking code), "
-    "call find_my_appointments, then prepare_cancel or prepare_reschedule with the booking "
-    "code. A prepare tool speaks the read-back and asks for the confirmation itself, so never "
+    "To cancel or move: ask only for the phone number and the day of that appointment (or its "
+    "booking code), then call prepare_cancel or prepare_reschedule directly: they find the "
+    "appointment themselves, and if two match they say so, so ask which. Use "
+    "find_my_appointments only to tell a caller what they have booked. "
+    "A prepare tool speaks the read-back and asks for the confirmation itself, so never "
     "ask the caller to confirm, and say nothing after it. "
     "If the caller corrects anything, call the prepare tool again with the corrected details; "
     "never restate details yourself. Only after a clear yes to the read-back call "
@@ -530,30 +532,43 @@ class Receptionist(Agent):
 
     @function_tool
     async def prepare_cancel(
-        self, ctx: RunContext[CallState], booking_code: str, phone: str
+        self,
+        ctx: RunContext[CallState],
+        phone: str,
+        day: str | None = None,
+        booking_code: str | None = None,
     ) -> None:
-        """Step 1 of cancelling; saves nothing, speaks the read-back. booking_code: from lookup."""
+        """Step 1 of cancelling; saves nothing, speaks the read-back. Finds the appointment itself
+        from phone plus day (as said) or booking code: no lookup needed first."""
         require_heard_phone(ctx, phone)
-        await stage(ctx, lambda p, c: actions.prepare_cancel(p, c, booking_code, phone))
+        await stage(
+            ctx,
+            lambda p, c: actions.prepare_cancel(
+                p, c, booking_code, phone, parse_day(day, today_in(c)) if day else None
+            ),
+        )
 
     @function_tool
     async def prepare_reschedule(
         self,
         ctx: RunContext[CallState],
-        booking_code: str,
         phone: str,
         day: str,
         at_time: str,
+        current_day: str | None = None,
+        booking_code: str | None = None,
         doctor: str | None = None,
     ) -> None:
-        """Step 1 of moving an appointment to day and at_time, as the caller said them; saves
-        nothing and speaks the read-back. doctor: only if the caller wants a different one."""
+        """Step 1 of moving an appointment to day and at_time (the NEW slot), as the caller said
+        them; saves nothing and speaks the read-back. Finds the appointment itself from phone plus
+        current_day (its present day) or booking_code. doctor: only if a different one is wanted."""
         require_heard_phone(ctx, phone)
         doctor = heard_doctor(ctx, doctor)
         await stage(
             ctx,
             lambda p, c: actions.prepare_reschedule(
-                p, c, booking_code, phone, parse_day(day, today_in(c)), at_time, doctor
+                p, c, booking_code, phone, parse_day(day, today_in(c)), at_time, doctor,
+                current_day=parse_day(current_day, today_in(c)) if current_day else None,
             ),
         )
 

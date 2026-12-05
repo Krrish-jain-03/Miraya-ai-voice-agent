@@ -138,20 +138,29 @@ async def prepare_booking(
     return PendingAction("book", readback, phone, doc.id, day, start, name)
 
 
-async def _owned(db, phone, code):
-    """The caller's own booked appointment, or one message that fits wrong code AND wrong phone."""
+async def _owned(db, phone, code, day=None):
+    """The caller's own booked appointment, found by phone plus booking code and/or day (D-042:
+    no separate lookup step). One message fits wrong code AND wrong phone; two matches are listed
+    so the caller can pick."""
+    if not code and not day:
+        raise ValueError("Ask the caller for the day of the appointment or its booking code.")
     try:
-        found = await find_appointments(db, phone, None, code)
+        found = await find_appointments(db, phone, day, code)
     except ValueError:
         found = []
     if not found:
-        raise ValueError("No booked appointment matches that booking code and phone number.")
+        raise ValueError("No booked appointment matches those details and phone number.")
+    if len(found) > 1:
+        which = "; ".join(f"{a.specialty} with {a.doctor} at {say_time(a.start)}" for a in found)
+        raise ValueError(f"More than one appointment matches: {which}. Ask which one.")
     return found[0]
 
 
-async def prepare_cancel(db, clinic: Clinic, booking_code: str, phone: str) -> PendingAction:
+async def prepare_cancel(
+    db, clinic: Clinic, booking_code: str | None, phone: str, day: date | None = None
+) -> PendingAction:
     phone = good_phone(phone)
-    appt = await _owned(db, phone, booking_code)
+    appt = await _owned(db, phone, booking_code, day)
     readback = (
         f"cancel the {appt.specialty} consultation with {appt.doctor} on {say_date(appt.day)} "
         f"at {say_time(appt.start)}, for phone number {spoken_phone(phone)}"
@@ -160,10 +169,11 @@ async def prepare_cancel(db, clinic: Clinic, booking_code: str, phone: str) -> P
 
 
 async def prepare_reschedule(
-    db, clinic: Clinic, booking_code, phone, day: date, at_time, doctor=None, now=None
+    db, clinic: Clinic, booking_code, phone, day: date, at_time, doctor=None, now=None,
+    current_day: date | None = None,
 ) -> PendingAction:
     phone = good_phone(phone)
-    appt = await _owned(db, phone, booking_code)
+    appt = await _owned(db, phone, booking_code, current_day)
     start = parse_time(at_time, clinic)
     doc = resolve_doctor(clinic, doctor) if doctor else clinic.doctors[appt.doctor]
     if doc.specialty != appt.specialty:

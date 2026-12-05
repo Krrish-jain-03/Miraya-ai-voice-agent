@@ -379,3 +379,23 @@ Template:
 - **Alternatives rejected:** One combined SQL statement (a large rewrite of tested SQL for the same saving); gathering inside the booking transaction (asyncpg allows one query at a time per connection, and the booking checks must stay in that transaction); leaving the pool at `min_size=1` (the first call measured 1.0 s while it opened 2 more connections).
 - **Why:** The three queries do not depend on each other, so the cost is one round trip, not three. The write path (booking, cancel, move) is untouched: it still runs in one transaction under the database constraints.
 - **Measurable impact:** `check_availability` against Neon from the laptop: 0.65 s -> 0.26 s (first call 1.0 -> 0.26 s with the warm pool). Costs 2 more connections per call (4 max). Part of the 0.21 s round trip is laptop-to-Neon distance; a deployed agent next to the database gains less. Measure the real effect on tool turns in the next live call.
+
+## D-041: Measure what the caller waited for on every utterance (`heard_after`)
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (instrumentation)
+- **Evidence:** In the 01:51 call 8 of 17 records had no `e2e_latency`: the SDK leaves it out for every tool turn, so the turns the caller found slowest were invisible.
+- **Decision:** `metrics_logger` listens to `user_state_changed` (end of the caller's voice, using the SDK's backdated `speech_timestamp`) and `agent_state_changed` to `speaking` (first audible audio), and logs `heard_after` = the difference, per utterance. A filler and the answer after it each get their own record, so the filler's wait and the answer's wait are both visible. The key is absent when there was no user turn (the greeting). Numbers only, no text.
+- **Alternatives rejected:** Patching the SDK's `e2e_latency`; deriving it from per-stage sums (they omit tool time); timing tool calls only (misses the model hops).
+- **Why:** CLAUDE.md defines E2E as end of the caller's speech to the first audible byte. This is that definition, for every turn. From now on LATENCY_LOG.md quotes `heard_after` next to the SDK's figure.
+- **Measurable impact:** `scripts/latency_report.py` gains a `heard_after` row. Calls 1-3 have none, so the first call after this change is the new baseline for tool turns. 2 tests.
+
+## D-042: Cancel and move find the appointment themselves (one fewer model request)
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 3)
+- **Evidence:** Call 3 (book, then cancel): tool turns made 2 LLM requests of 3-5K input tokens each, and the cancel flow chained `find_my_appointments` then `prepare_cancel`: two model first tokens (about 0.5-0.9 s each) plus two database steps before the read-back.
+- **Decision:** `prepare_cancel(phone, day | booking_code)` and `prepare_reschedule(phone, day, at_time, current_day | booking_code)` look the appointment up in code. No match: one message that also fits a wrong phone (no probing for other people's bookings). Two matches: both are listed and the model must ask which; it never picks. Neither a day nor a code: it asks for one. The prompt now says to call the prepare tool directly; `find_my_appointments` stays for "what have I booked?".
+- **Alternatives rejected:** Keeping the lookup and trimming tokens (the second model request remains); picking the first of several matches (could cancel the wrong visit); making the model pass a code it has not been given.
+- **Why:** The lookup is deterministic, so code can do it inside the tool; the model hop only copied a value. The safety gate is unchanged: the read-back is spoken and `confirm_pending` still needs a clear yes, and ownership is still checked by phone.
+- **Measurable impact:** Expected: one fewer LLM request (about 0.5-1.5 s and 2-4K tokens) on every cancel or move. New tests: found by phone+day for both tools, another phone sees nothing, two matches are listed, no identifier is refused. Verify with `heard_after` on the next cancel in a live call.
