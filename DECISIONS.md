@@ -479,3 +479,13 @@ Template:
 - **Alternatives rejected:** a prompt rule telling the model to convert times itself (the model would then change what the caller said, against "never change or round a time"; code is testable); a date/time NLP library (a dependency for about 40 lines, and it guesses on vague phrases such as "noon-ish" or "eleven or twelve", which must be asked again).
 - **Why:** Callers say times in words; asking for a format is the worst kind of friction on a phone call.
 - **Measurable impact:** 18 new cases (14 understood, 4 still asked again); 240 lookup, availability, action and receptionist tests pass. No latency change: pure string work.
+
+## D-051: LiveKit Inference is the default speech-to-text path
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 8)
+- **Evidence:** D-049 A/B, same 12-turn script back to back (17:53 plugin, 17:56 inference): final transcript P50 0.49 s to 0.30 s (6 of 9 inference turns at 0.20 to 0.31 s; 8 of 10 plugin turns at 0.38 to 0.49 s); `heard_after` P50 2.14 s to 1.93 s. LLM and TTS unchanged. Small sample: one call each; P95 is a single turn per call and settles nothing.
+- **Decision:** `STT_PATH` defaults to `inference` (Nova-3, English, numerals, through LiveKit Inference). `plugin` (direct Deepgram) stays as the fallback, one variable away.
+- **Alternatives rejected:** keeping the plugin until a larger sample (the gap is consistent turn by turn, and switching back is one variable); Flux with its own turn detection (two changes at once, see D-049).
+- **Why:** About 0.2 s off every turn for about $0.005 per minute, and the one-time Deepgram credit is no longer spent on speech-to-text.
+- **Measurable impact:** Watch over the next calls: `transcription_delay` P50 near 0.3 s, turns above 1.4 s, and phone numbers read back correctly (accuracy is not in the metrics). Inference spend comes from the $2.50 Build credit shared with Gemma: check the dashboard before the Phase 5 evaluation run.

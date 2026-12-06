@@ -32,13 +32,14 @@ logger = logging.getLogger("agent")
 load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
 
 server = AgentServer()
-STT_PATHS = ("plugin", "inference")
+STT_PATHS = ("inference", "plugin")
 
 
 def make_stt():
-    """D-049 A/B: the same Nova-3 model, reached directly (plugin, our Deepgram key) or through
-    LiveKit Inference (LiveKit's network, billed from LiveKit credits). Returns (stt, path)."""
-    path = os.environ.get("STT_PATH", "plugin").strip().lower()
+    """The same Nova-3 model through LiveKit Inference (default since D-051: final transcript
+    0.30 s against 0.49 s at P50 in the D-049 A/B) or directly with our Deepgram key (plugin,
+    the fallback). Returns (stt, path)."""
+    path = os.environ.get("STT_PATH", "inference").strip().lower()
     if path not in STT_PATHS:
         raise ValueError(f"STT_PATH must be one of {STT_PATHS}, not {path!r}")
     if path == "inference":

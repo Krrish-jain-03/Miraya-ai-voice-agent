@@ -19,8 +19,15 @@ def keys(monkeypatch):  # constructors check for keys; fake ones never leave thi
         monkeypatch.setenv(k, "test-not-real")
 
 
-def test_default_is_the_direct_plugin(monkeypatch):
+def test_default_is_livekit_inference(monkeypatch):
+    """D-051: Inference won the D-049 A/B (final transcript P50 0.30 s against 0.49 s)."""
     monkeypatch.delenv("STT_PATH", raising=False)
+    stt, path = make_stt()
+    assert path == "inference" and isinstance(stt, inference.STT)
+
+
+def test_the_plugin_stays_available_as_the_fallback(monkeypatch):
+    monkeypatch.setenv("STT_PATH", "plugin")
     stt, path = make_stt()
     assert path == "plugin" and isinstance(stt, deepgram.STT)
 
