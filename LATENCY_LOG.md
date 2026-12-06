@@ -171,3 +171,17 @@ agent runs next to the database.
 - Plain turns (1.6 to 2.1 s): turn committed at about 0.65 s, reply text finished at 0.9 to 1.4 s, then TTS first byte 0.4 to 0.6 s and about 0.3 s to playout. After the LLM, 0.7 s is TTS and transport.
 - Tool turns now 2.4 to 2.5 s (4 to 5 s before): tool call written at 0.84 s, tool done 1.13 s (under the 0.4 s filler threshold, so no filler), reply written 1.81 s, heard 2.53 s.
 - Preemptive drafts finished before the caller stopped in 2 turns (llm_done -0.47 s and -0.57 s); each was redone after the final transcript.
+
+### Calls 11 and 12, 2026-12-06 19:34 and 19:36 (meant as the D-055 TTS A/B; TTS was plugin in both, STT differed)
+
+| stage | call 11: STT plugin P50 / P95 / max | call 12: STT inference P50 / P95 / max |
+|---|---|---|
+| transcription_delay | 0.55 / 2.39 / 2.39 (1 of 9 over 1.4 s) | **1.08 / 5.19 / 5.19 (4 of 11 over 1.4 s)** |
+| end_of_turn_delay | 0.71 / 2.40 | 1.20 / 5.20 |
+| llm_node_ttft | 0.49 / 0.69 | 0.57 / 1.76 |
+| tts_node_ttfb (plugin in both) | 0.32 / 0.96 | 0.35 / 1.25 / **11.37** |
+| heard_after | 2.00 / 3.60 | 2.73 / 12.52 |
+
+- This reverses the D-049 A/B (inference 0.30 against plugin 0.49 at 17:5x). One call per path cannot separate the path from the moment: stalls of 2 to 5 s hit whichever path ran at the time, and the direct Deepgram TTS stalled once for 11.4 s (the last reply, heard 12.5 s after the caller stopped).
+- Stalls on both providers' paths within minutes point at the shared part: the local network between this PC and every service.
+- After the LLM finishes the text, the caller hears it 0.55 to 0.75 s later (P50 0.69 s), in both calls: TTS first byte about 0.35 s plus about 0.3 s to playout.
