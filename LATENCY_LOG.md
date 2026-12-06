@@ -156,3 +156,18 @@ agent runs next to the database.
 - With inference, the turn now waits about 0.3 s after the transcript (end of turn 0.61 against transcript 0.30): that is `min_delay`.
 - Read-back turns stay the slowest (heard 3.9 to 5.0 s in both calls).
 - Small sample (one call each, about 10 turns).
+
+### Call 10, 2026-12-06 19:22, 8 rows, 1.5 min. Code: D-051 to D-054 live (Inference STT, min_delay 0.2, stage timing)
+
+| stage | n | P50 | P95 | max |
+|---|---|---|---|---|
+| transcription_delay | 7 | 0.29 | 1.90 | 1.90 |
+| end_of_turn_delay | 7 | 0.69 | 1.90 | 1.90 |
+| llm_node_ttft | 7 | 0.46 | 0.78 | 0.78 |
+| tts_node_ttfb | 8 | 0.42 | 0.60 | 0.60 |
+| heard_after (= heard_after_first: one stretch of speech per turn) | 7 | 2.13 | 3.14 | 3.14 |
+
+- No turn waited the full `max_delay` (0 of 7; 4 of 6 in the previous call, all one-word answers).
+- Plain turns (1.6 to 2.1 s): turn committed at about 0.65 s, reply text finished at 0.9 to 1.4 s, then TTS first byte 0.4 to 0.6 s and about 0.3 s to playout. After the LLM, 0.7 s is TTS and transport.
+- Tool turns now 2.4 to 2.5 s (4 to 5 s before): tool call written at 0.84 s, tool done 1.13 s (under the 0.4 s filler threshold, so no filler), reply written 1.81 s, heard 2.53 s.
+- Preemptive drafts finished before the caller stopped in 2 turns (llm_done -0.47 s and -0.57 s); each was redone after the final transcript.
