@@ -134,6 +134,11 @@ def route_condition(clinic: Clinic, said: str) -> tuple[str | None, list[str]]:
         return None, []
     best = max(score.values())
     winners = [s for s, v in score.items() if v == best]
-    if len(winners) > 1:  # a tie the caller already settled: "itching on my SKIN"
-        winners = [s for s in winners if _stems(s) in text] or winners
+    if len(winners) > 1:  # a tie the caller settled: "itching on my SKIN", "on my SCALP"
+        tags = {s: [s, *(t for d in clinic.doctors_in(s) for t in d.conditions)] for s in winners}
+        vocab = {s: set(_stems(" ".join(tags[s])).split()) for s in winners}
+        said = set(text.split())
+        own = [s for s in winners  # a word the caller said that only this specialty's data uses
+               if said & (vocab[s] - set().union(*(vocab[o] for o in winners if o != s)))]
+        winners = own if len(own) == 1 else winners
     return (winners[0] if len(winners) == 1 else None), sorted(score)

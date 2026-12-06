@@ -231,3 +231,25 @@ def test_a_tool_turn_is_split_into_stages_on_the_read_back_row(tmp_path):
                                         speech_timestamp=None, created_at=110.0))
     fire(s, "assistant", "next", {})
     assert json.loads(log.read_text().splitlines()[-1])["tools_done_after"] == []  # reset
+
+
+def test_a_wait_across_several_stretches_of_speech_is_counted_from_the_first(tmp_path):
+    """Call 2026-12-06: the caller paused mid-request; heard_after (from the last stretch) said
+    2.5 s while the caller waited about 10 s (D-054)."""
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    st = SimpleNamespace
+    state = s.handlers["user_state_changed"]
+    state(st(old_state="listening", new_state="speaking", speech_timestamp=None, created_at=99.0))
+    state(st(old_state="speaking", new_state="listening", speech_timestamp=100.0, created_at=100.1))
+    state(st(old_state="listening", new_state="speaking", speech_timestamp=None, created_at=107.0))
+    state(st(old_state="speaking", new_state="listening", speech_timestamp=108.0, created_at=108.1))
+    fire(s, "user", "itchiness ... hello?", {})
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=110.5))
+    fire(s, "assistant", "Skin or scalp?", {})
+    fire(s, "assistant", "Are you still there?", {})  # nobody spoke since the reply
+    one, two = (json.loads(x) for x in log.read_text().splitlines())
+    assert one["heard_after"] == 2.5 and one["heard_after_first"] == 10.5
+    assert one["user_segments"] == 2
+    assert "heard_after_first" not in two

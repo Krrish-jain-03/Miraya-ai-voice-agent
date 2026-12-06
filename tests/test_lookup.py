@@ -243,7 +243,7 @@ def test_spoken_times_that_are_not_one_time_are_still_asked_again(said):
     ("said", "specialty", "matched"),
     [("I have itchiness", None, ["Hair", "Skin"]),  # skin or scalp: the agent asks which
      ("itching on my skin", "Skin", ["Hair", "Skin"]),  # "itch" ties, "skin" alone is no tag
-     ("my scalp is itching a lot", None, ["Hair", "Skin"]),  # "scalp" names no specialty: ask
+     ("my scalp is itching a lot", "Hair", ["Hair", "Skin"]),  # only Hair's data says scalp
      ("too many pimple", "Skin", ["Skin"]), ("cavities in two teeth", "Dental", ["Dental"]),
      ("I have piles", None, []), ("back pain", None, [])],  # "pain" alone is not "tooth pain"
 )  # fmt: skip

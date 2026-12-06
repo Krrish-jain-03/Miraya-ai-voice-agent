@@ -508,15 +508,18 @@ class Receptionist(Agent):
         except Exception:
             raise ToolError("The schedule did not respond. Offer to try again.") from None
         words = last_caller_words(ctx)  # the caller's own latest words decide, not a paraphrase
-        for said in (words, condition, caller_said(ctx)):
-            spec, matched = route_condition(clinic, said)
-            if spec or matched:
-                break
+        # D-054: an answer to "skin or scalp?" is "skin" alone, so it is also read together with
+        # the condition. The first reading that settles ONE specialty wins; else the first tie.
+        readings = [route_condition(clinic, s) for s in
+                    (words, f"{condition} {words}", condition, caller_said(ctx))]  # fmt: skip
+        spec, matched = next((r for r in readings if r[0]),
+                             next((r for r in readings if r[1]), (None, [])))  # fmt: skip
         if spec:
             docs = "; ".join(f"{d.name} works {d.hours}" for d in clinic.doctors_in(spec))
             return f"This is {spec}. {spec} doctors: {docs}. Book a {spec} consultation."
         if matched:
-            return f"That could be {' or '.join(matched)}. Ask the caller which one they mean."
+            return (f"That could be {' or '.join(matched)}. Ask the caller which one; their "
+                    "answer is the specialty to book, so do not call this tool again for it.")
         return (f"None of this clinic's specialties lists that. This clinic offers only "
                 f"{', '.join(clinic.specialties)} consultations: say so plainly and ask whether "
                 "the problem fits one of them. Do not guess or refer them to the front desk.")

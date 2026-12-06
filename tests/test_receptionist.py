@@ -816,3 +816,26 @@ def test_a_second_booking_at_the_same_time_is_refused_without_asking_for_the_num
     text = asyncio.run(go())
     assert text.startswith("This patient already has a Dental appointment with Dr. Priya Joshi")
     assert "different person" in text  # no name yet: a family member on this phone may go ahead
+
+
+@pytest.mark.parametrize(
+    ("turns", "expected"),
+    [(["I have itchiness, which doctor?", "skin"], "This is Skin."),
+     (["I have itchiness, which doctor?", "on my scalp"], "This is Hair."),
+     (["I have itchiness, which doctor?"], "That could be Hair or Skin.")],
+)  # fmt: skip
+def test_the_answer_to_skin_or_scalp_settles_the_specialty(db, turns, expected):
+    """Call 2026-12-06: "skin" was routed alone (no tag), fell back to the tie, and the agent
+    asked "skin or scalp?" two more times (D-054)."""
+    session = StubSession()
+    session.history.items = [SimpleNamespace(type="message", role="user", text_content=t)
+                             for t in turns]  # fmt: skip
+
+    async def go():
+        agent, ctx, pool = await scenario(db, session=session)
+        try:
+            return await call(agent, "find_doctor_for", ctx, condition="itchiness")
+        finally:
+            await pool.close()
+
+    assert asyncio.run(go()).startswith(expected)

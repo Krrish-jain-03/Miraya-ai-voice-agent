@@ -48,6 +48,15 @@ def _after(end: float | None, marks: list[float]) -> list[float]:
     return [] if end is None else [round(t - end, 3) for t in marks]
 
 
+def _since_first(said: dict, heard: dict) -> dict:
+    """The caller's whole wait, from the end of their FIRST stretch of speech, and how many
+    stretches they gave. Only when the caller spoke since the previous reply."""
+    first, start = said["first_end"], heard["agent_start"]
+    if first is None or start is None or start < first:
+        return {}
+    return {"heard_after_first": round(start - first, 3), "user_segments": said["segments"]}
+
+
 def attach_metrics_logger(
     session: AgentSession, path: Path = LOG_PATH, tags: dict | None = None
 ) -> None:
@@ -63,6 +72,9 @@ def attach_metrics_logger(
     turn = {"tools": 0, "requests": 0, "cancelled": 0}  # counts since the previous reply
     models: list[str] = []  # which LLMs served this turn: shows a Groq -> Gemma fallback (D-037)
     heard = {"user_end": None, "agent_start": None}  # wall-clock seconds (D-041)
+    # D-054: a caller who pauses mid-request speaks in several stretches; heard_after starts at
+    # the LAST one and hid a 10 s wait. first_end starts at the first stretch since the last reply.
+    said = {"first_end": None, "segments": 0}
     # D-052: where a tool turn's time goes. Kept for the whole caller turn (not reset per reply),
     # so the read-back's row shows every stage: tool call written -> tools done -> first audio.
     stages: dict[str, list[float]] = {"llm_end": [], "tools_end": []}
@@ -72,12 +84,16 @@ def attach_metrics_logger(
     def _on_user_state(ev) -> None:
         if ev.new_state == "speaking":
             heard.update(user_end=None, agent_start=None)  # a new user turn: forget the last one
+            said["segments"] += 1
             stages["llm_end"].clear()
             stages["tools_end"].clear()
         elif ev.old_state == "speaking" and ev.new_state == "listening":
             heard["user_end"] = ev.speech_timestamp or ev.created_at  # when the voice stopped
+            if said["first_end"] is None:
+                said["first_end"] = heard["user_end"]
         elif ev.new_state == "away":
             heard["user_end"] = None  # "are you still there?" is not an answer to anything said
+            said.update(first_end=None, segments=0)
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev) -> None:
@@ -116,6 +132,7 @@ def attach_metrics_logger(
                 **pending,
                 **pick(item.metrics, AGENT_FIELDS),
                 **_heard_after(heard),
+                **_since_first(said, heard),
                 "llm_done_after": _after(heard["user_end"], stages["llm_end"]),
                 "tools_done_after": _after(heard["user_end"], stages["tools_end"]),
                 **{name: totals[f] - seen[f] for f, name in USAGE_FIELDS.items()},
@@ -128,6 +145,7 @@ def attach_metrics_logger(
                 **(tags or {}),  # fixed per call, e.g. which STT path (D-049): never caller data
             }
             seen.update(totals)
+            said.update(first_end=None, segments=0)  # this reply answered everything said so far
             turn.update(tools=0, requests=0, cancelled=0)
             models.clear()
             pending.clear()
