@@ -40,7 +40,9 @@ def test_seed_data_matches_the_clinic_specification():
     hair, skin = (
         set(docs[n]["treated_conditions"]) for n in ("Dr. Varun Kumar", "Dr. Ananya Singh")
     )
-    assert not hair & skin  # no tag routes to two specialties
+    # No tag routes to two specialties, except on purpose: "itch" can be skin or scalp, so the
+    # tie makes the agent ask which (D-053).
+    assert hair & skin == {"itch"}
 
 
 @pytest.fixture(scope="module")

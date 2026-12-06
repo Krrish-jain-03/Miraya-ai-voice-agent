@@ -106,18 +106,34 @@ async def load_clinic(db: asyncpg.Connection | asyncpg.Pool) -> Clinic:
     )  # fmt: skip
 
 
+WORD_ENDINGS = ("iness", "ness", "ing", "ies", "s", "y")  # itchiness/itching/itchy -> itch
+
+
+def _stems(text: str) -> str:
+    """ " itch skin " for "Itchy skin!": whole words with one common ending removed, so a tag
+    matches the caller's form of a word. Short words are left alone (gums -> gum, gas stays)."""
+    out = []
+    for w in re.findall(r"[a-z0-9]+", text.lower()):
+        end = next((e for e in WORD_ENDINGS if w.endswith(e) and len(w) - len(e) >= 3), "")
+        out.append(w[: len(w) - len(end)] if end else w)
+    return " " + " ".join(out) + " "
+
+
 def route_condition(clinic: Clinic, said: str) -> tuple[str | None, list[str]]:
     """Which specialty treats what the caller described? Deterministic: the specialty whose
     condition tags match the most words wins; a tie, or no match, returns (None, specialties
-    that matched) so the agent asks instead of guessing."""
-    text = " " + re.sub(r"[^a-z0-9 ]+", " ", said.lower()) + " "
+    that matched) so the agent asks instead of guessing. Whole tags only, compared by word stem
+    (D-053): "itchiness" finds the tag "itch", but "pain" alone never finds "tooth pain"."""
+    text = _stems(said)
     score: dict[str, int] = {}
     for d in clinic.doctors.values():
         for tag in d.conditions:
-            if f" {tag.lower()} " in text:
+            if _stems(tag) in text:
                 score[d.specialty] = max(score.get(d.specialty, 0), len(tag))
     if not score:
         return None, []
     best = max(score.values())
     winners = [s for s, v in score.items() if v == best]
+    if len(winners) > 1:  # a tie the caller already settled: "itching on my SKIN"
+        winners = [s for s in winners if _stems(s) in text] or winners
     return (winners[0] if len(winners) == 1 else None), sorted(score)

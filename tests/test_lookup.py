@@ -237,3 +237,18 @@ def test_spoken_times_are_understood_without_asking_for_a_format(said, expected)
 def test_spoken_times_that_are_not_one_time_are_still_asked_again(said):
     with pytest.raises(ValueError, match="could not understand that time"):
         parse_time(said, _open_10_to_8())
+
+
+@pytest.mark.parametrize(
+    ("said", "specialty", "matched"),
+    [("I have itchiness", None, ["Hair", "Skin"]),  # skin or scalp: the agent asks which
+     ("itching on my skin", "Skin", ["Hair", "Skin"]),  # "itch" ties, "skin" alone is no tag
+     ("my scalp is itching a lot", None, ["Hair", "Skin"]),  # "scalp" names no specialty: ask
+     ("too many pimple", "Skin", ["Skin"]), ("cavities in two teeth", "Dental", ["Dental"]),
+     ("I have piles", None, []), ("back pain", None, [])],  # "pain" alone is not "tooth pain"
+)  # fmt: skip
+def test_word_forms_match_whole_tags_but_never_a_part_of_one(db, said, specialty, matched):
+    """Live call 2026-12-06: "itchiness" matched nothing, and the agent sent the caller to the
+    front desk (D-053)."""
+    clinic = run_db(db, _clinic)
+    assert route_condition(clinic, said) == (specialty, matched)

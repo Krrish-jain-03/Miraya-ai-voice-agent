@@ -57,7 +57,8 @@ BASE_INSTRUCTIONS = (
     "availability: use check_availability, and pass at_time when the caller named a time (its "
     "listed times are only samples, never the full list). "
     "BOOKING: every booking is a consultation with one specialty. If the caller describes a "
-    "condition, call find_doctor_for with it: it names the specialty, never guess one. A "
+    "condition or asks who treats one, call find_doctor_for with it: it names the specialty, "
+    "never guess one. A "
     "procedure is never booked: offer that specialty's consultation instead. As soon as you "
     "know the specialty and the day, call check_availability before asking anything else, then "
     "say why a time is not available and offer the options it gives. Then collect the time, "
@@ -79,11 +80,12 @@ BASE_INSTRUCTIONS = (
     "yourself. When the caller says they need nothing "
     "else, says goodbye or asks you to end the call, call end_call and write no words; never "
     "say goodbye yourself. "
-    "OTHER QUESTIONS: answer from the clinic facts below and check_availability; after a "
+    "OTHER QUESTIONS: answer from the clinic facts below, find_doctor_for and "
+    "check_availability; after a "
     "check, tell the caller the result first. Answer the part you can. For anything else "
     "(insurance, reports, medical advice) say exactly: 'I don't have that information, but the "
-    "clinic's front desk can help with it. Would you like to book an appointment?' Nobody can be "
-    "connected to this call, so never offer to connect or transfer the caller."
+    "clinic's front desk can help with it. Would you like to book an appointment?' Never offer "
+    "to connect or transfer the caller."
 )
 DOWN_NOTICE = (
     "The scheduling system is unavailable right now. Apologise, say you cannot check, book or "
@@ -515,8 +517,9 @@ class Receptionist(Agent):
             return f"This is {spec}. {spec} doctors: {docs}. Book a {spec} consultation."
         if matched:
             return f"That could be {' or '.join(matched)}. Ask the caller which one they mean."
-        return (f"No match. The specialties are {', '.join(clinic.specialties)}. Ask the caller "
-                "what the visit is for; do not guess.")
+        return (f"None of this clinic's specialties lists that. This clinic offers only "
+                f"{', '.join(clinic.specialties)} consultations: say so plainly and ask whether "
+                "the problem fits one of them. Do not guess or refer them to the front desk.")
 
     @function_tool
     async def check_availability(

@@ -499,3 +499,13 @@ Template:
 - **Alternatives rejected:** timing inside each tool (would only see the database, not the model writing the call or the speech after it); OpenTelemetry tracing (a new dependency and a backend to read it, for three numbers); dynamic endpointing (adapts within the call, so two calls stop being comparable, the reason D-038 chose fixed).
 - **Why:** Measure the largest remaining delay before changing it; take the 0.1 s that is now visibly a fixed wait.
 - **Measurable impact:** To verify on the next call: `end_of_turn_delay` P50 near 0.5 s (from 0.61), no cut-off phone numbers, and the stage split of every read-back. 1 new logger test.
+
+## D-053: Conditions match by word stem; "not treated here" is said plainly
+
+- **Date:** 2026-12-06
+- **Phase:** 3 (booking tools), found in a live call
+- **Evidence:** "I have itchiness, which service is it?" and "I have piles, which service?" both got "I don't have that information, the front desk can help". Two causes: `route_condition` matched exact phrases only ("itchiness" is none of "itchy skin", "scalp itching"), and its no-match reply ("ask what the visit is for") gave the model no way to say the clinic does not treat it, so it used the prompt's catch-all. A "which category" question may also have been read as an OTHER QUESTION, where the catch-all lives.
+- **Decision:** Tags and the caller's words are compared by stem (one common ending removed: -iness, -ness, -ing, -ies, -s, -y), whole tags only. "itch" is a tag of both Skin and Hair on purpose: a tie makes the agent ask, unless the caller named one of the tied specialties ("itching on my skin"). No match now says: this clinic offers only these consultations, ask whether the problem fits one, never refer to the front desk. Prompt: find_doctor_for also answers "who treats X", and is a source for OTHER QUESTIONS (budget kept: one sentence shortened). Live database re-seeded (upsert, appointments untouched).
+- **Alternatives rejected:** partial-tag matching ("pain" alone would route back pain to Dental); an embedding or LLM classifier (guesses, and the model must not choose the specialty: D-037); listing every word form in the data (endless, and still misses the next one).
+- **Why:** A caller asking where a symptom belongs must get an answer from the clinic's own data, or a plain "we don't treat that here", never a referral away from a booking.
+- **Measurable impact:** 7 new routing cases; 189 receptionist, lookup and seed tests pass (one database timeout, passed on re-run). The seed invariant now allows exactly one shared tag ("itch").
