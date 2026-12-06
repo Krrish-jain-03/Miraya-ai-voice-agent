@@ -67,6 +67,8 @@ BASE_INSTRUCTIONS = (
     "booking code), then call prepare_cancel or prepare_reschedule directly: they find the "
     "appointment themselves, and if two match they say so, so ask which. Use "
     "find_my_appointments only to tell a caller what they have booked. "
+    "If the caller has an appointment or wants another, pass their phone to check_availability "
+    "(ask for it first) so a clash is told at once. "
     "A prepare tool speaks the read-back and asks for the confirmation itself, so never "
     "ask the caller to confirm, and say nothing after it. "
     "If the caller corrects anything, call the prepare tool again with the corrected details; "
@@ -522,13 +524,17 @@ class Receptionist(Agent):
         day: str,
         doctor: str | None = None,
         at_time: str | None = None,
+        phone: str | None = None,
     ) -> str:
         """Free times and, if not free, the reason and nearest options. specialty: one from the
-        clinic facts. day: as the caller said. doctor: only if named. at_time: a time they named."""
+        clinic facts. day: as the caller said. doctor: only if named. at_time: a time they named.
+        phone: if the caller said it: reports a clash with their own appointment."""
+        if phone:
+            require_heard_phone(ctx, phone)
         return await guarded(
             ctx,
             lambda p, c: availability_text(
-                p, c, specialty, parse_day(day, today_in(c)), doctor, at_time=at_time
+                p, c, specialty, parse_day(day, today_in(c)), doctor, at_time=at_time, phone=phone
             ),
         )
 
@@ -579,14 +585,16 @@ class Receptionist(Agent):
         phone: str,
         day: str | None = None,
         booking_code: str | None = None,
+        which: str | None = None,
     ) -> None:
         """Step 1 of cancelling; saves nothing, speaks the read-back. Finds the appointment itself
-        from phone plus day (as said) or booking code: no lookup needed first."""
+        from phone plus day (as said) or booking code: no lookup needed first.
+        which: if several match, the caller's choice (doctor, specialty or time)."""
         require_heard_phone(ctx, phone)
         await stage(
             ctx,
             lambda p, c: actions.prepare_cancel(
-                p, c, booking_code, phone, parse_day(day, today_in(c)) if day else None
+                p, c, booking_code, phone, parse_day(day, today_in(c)) if day else None, which
             ),
         )
 
@@ -600,10 +608,12 @@ class Receptionist(Agent):
         current_day: str | None = None,
         booking_code: str | None = None,
         doctor: str | None = None,
+        which: str | None = None,
     ) -> None:
         """Step 1 of moving an appointment to day and at_time (the NEW slot), as the caller said
         them; saves nothing and speaks the read-back. Finds the appointment itself from phone plus
-        current_day (its present day) or booking_code. doctor: only if a different one is wanted."""
+        current_day (its present day) or booking_code. doctor: only if a different one is wanted.
+        which: if several match, the caller's choice (doctor, specialty or time)."""
         require_heard_phone(ctx, phone)
         doctor = heard_doctor(ctx, doctor)
         await stage(
@@ -611,6 +621,7 @@ class Receptionist(Agent):
             lambda p, c: actions.prepare_reschedule(
                 p, c, booking_code, phone, parse_day(day, today_in(c)), at_time, doctor,
                 current_day=parse_day(current_day, today_in(c)) if current_day else None,
+                which=which,
             ),
         )
 

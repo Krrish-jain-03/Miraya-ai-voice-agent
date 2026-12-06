@@ -6,7 +6,7 @@ import re
 from datetime import UTC, date, datetime, time, timedelta
 
 from tools.availability import diagnose
-from tools.booking import find_appointments
+from tools.booking import find_appointments, patient_clash
 from tools.clinic import (  # noqa: F401  (re-exported: the tools import them from here)
     Clinic,
     Doctor,
@@ -119,11 +119,16 @@ def resolve_specialty(clinic: Clinic, name: str) -> str:
     return hits[0]
 
 
-async def availability_text(db, clinic, specialty, day, doctor=None, now=None, at_time=None) -> str:
-    """Can the caller have this? Always says why not and offers the nearest valid options."""
+async def availability_text(
+    db, clinic, specialty, day, doctor=None, now=None, at_time=None, phone=None
+) -> str:
+    """Can the caller have this? Always says why not and offers the nearest valid options.
+    With a phone and a time, a clash with the same patient's own appointment is said first."""
     doc = resolve_doctor(clinic, doctor) if doctor else None
     spec = doc.specialty if doc else resolve_specialty(clinic, specialty)
     when = parse_time(at_time, clinic) if at_time else None
+    if phone and when and (clash := await patient_clash(db, phone, day, when)):
+        return clash
     result = await diagnose(db, clinic, day, when, spec, doc, now or datetime.now(UTC))
     return result.text()
 

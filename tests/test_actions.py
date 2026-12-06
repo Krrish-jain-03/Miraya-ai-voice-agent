@@ -18,7 +18,8 @@ from tools.actions import (
     spoken_code,
     spoken_phone,
 )
-from tools.lookup import load_clinic
+from tools.booking import patient_clash
+from tools.lookup import availability_text, load_clinic
 
 MON, TUE = jan(6), jan(7)
 ASHA, BALA = "98765 43210", "9876500002"
@@ -268,3 +269,41 @@ def test_finding_by_day_never_touches_someone_elses_appointment_or_guesses(db):
             await prepare_cancel(p, clinic, None, ASHA, None)  # nothing to find it by
 
     run(db, fn)
+
+
+def test_when_several_match_the_callers_choice_picks_one_instead_of_looping(db):
+    """Call 7b: two appointments the same day, no way to say which, five identical errors."""
+
+    async def fn(p, clinic):
+        await booked(p, clinic, who="Joshi", at="11:00")
+        await booked(p, clinic, who="Joshi", at="12:00")
+        by_time = await prepare_cancel(p, clinic, None, ASHA, MON, "12:00")
+        by_doctor = await prepare_cancel(p, clinic, None, ASHA, MON, "11:00 am")
+        move = await prepare_reschedule(
+            p, clinic, None, ASHA, TUE, "10:30", None, NOW, current_day=MON, which="12:00"
+        )
+        with pytest.raises(ValueError, match="No booked appointment matches"):
+            await prepare_cancel(p, clinic, None, ASHA, MON, "hair")  # no such appointment
+        return by_time, by_doctor, move
+
+    by_time, by_doctor, move = run(db, fn)
+    assert "at 12:00 PM" in by_time.readback and "at 11:00 AM" in by_doctor.readback
+    assert "from Monday 6 January at 12:00 PM" in move.readback
+
+
+def test_a_clash_with_the_same_patient_is_refused_early_not_after_the_read_back(db):
+    async def fn(p, clinic):
+        await booked(p, clinic, who="Joshi", at="11:00")  # Asha Rao, Monday 11:00
+        early = await availability_text(p, clinic, "Skin", MON, None, NOW, "11:00 am", phone=ASHA)
+        other = await availability_text(p, clinic, "Skin", MON, None, NOW, "11:00 am", phone=BALA)
+        with pytest.raises(ValueError, match="already has a Dental appointment"):
+            await prepare_booking(p, clinic, "skin", None, MON, "11:00", "Asha Rao", ASHA, NOW)
+        # a family member on the same phone is another patient: no clash; the name is case-blind
+        other_person = await patient_clash(p, ASHA, MON, time(11, 0), "Bala Rao")
+        same_person = await patient_clash(p, ASHA, MON, time(11, 0), "asha rao")
+        return early, other, other_person, same_person
+
+    early, other, other_person, same_person = run(db, fn)
+    assert "already has a Dental appointment with Dr. Priya Joshi" in early
+    assert "already has" not in other  # another phone: no clash, the normal answer
+    assert other_person == "" and "already has" in same_person

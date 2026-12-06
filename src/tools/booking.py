@@ -168,6 +168,16 @@ WHERE p.phone = $1 AND a.status = 'booked'
   AND ($3::text IS NULL OR a.booking_code = $3)
 ORDER BY a.appointment_date, a.slot_start
 """
+# Same patient (phone, and name when known) at the same day and time: the early version of the
+# uq_appointments_patient_slot rule, so the caller is told before giving every detail.
+CLASH_SQL = """
+SELECT d.name AS doctor, d.specialty
+FROM appointments a
+JOIN patients p ON p.id = a.patient_id
+JOIN doctors d ON d.id = a.doctor_id
+WHERE p.phone = $1 AND ($2::text IS NULL OR p.name_key = lower(btrim($2)))
+  AND a.status = 'booked' AND a.appointment_date = $3 AND a.slot_start = $4
+"""
 # One statement checks "still booked" and changes it, so two cancels can't both pass a check.
 CANCEL_SQL = (
     "UPDATE appointments a SET status = 'cancelled' FROM patients p"
@@ -212,6 +222,19 @@ async def find_appointments(
     rows = await conn.fetch(FIND_APPTS_SQL, phone, day, code, timeout=DB_TIMEOUT_S)
     return [Appointment(r["id"], r["booking_code"], r["appointment_date"], r["slot_start"],
                         r["doctor"], r["specialty"]) for r in rows]  # fmt: skip
+
+
+async def patient_clash(conn, phone: str, day: date, start: time, name: str | None = None) -> str:
+    """Words for the caller if this patient already holds a booked slot then, else ""."""
+    try:
+        phone = normalize_phone(phone)
+    except ValueError:
+        return ""
+    row = await conn.fetchrow(CLASH_SQL, phone, name, day, start, timeout=DB_TIMEOUT_S)
+    if row is None:
+        return ""
+    return (f"This patient already has a {row['specialty']} appointment with {row['doctor']} at "
+            f"that time, and one patient cannot have two at once. Offer a different time.")
 
 
 async def cancel(conn: asyncpg.Connection, booking_code: str, phone: str) -> CancelResult:

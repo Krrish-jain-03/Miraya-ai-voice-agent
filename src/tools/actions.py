@@ -4,6 +4,7 @@ The model never passes arguments to the write step. What is read back to the cal
 construction, what gets written. Nothing here claims success unless the database returned an id.
 """
 
+import re
 import time as clock
 from dataclasses import dataclass, field
 from datetime import date, time
@@ -18,6 +19,7 @@ from tools.booking import (
     book,
     cancel,
     find_appointments,
+    patient_clash,
     reschedule,
 )
 from tools.keys import normalize_phone
@@ -126,6 +128,8 @@ async def prepare_booking(
     phone, name = good_phone(phone), patient_name.strip()
     if not name:
         raise ValueError("The patient's name is needed. Ask for it.")
+    if clash := await patient_clash(db, phone, day, start, name):  # before the read-back, not after
+        raise ValueError(clash)
     if doc is None:
         doc = await _pick_doctor(db, clinic, spec, day, start, now)
     else:
@@ -139,7 +143,7 @@ async def prepare_booking(
     return PendingAction("book", readback, phone, doc.id, day, start, name)
 
 
-async def _owned(db, phone, code, day=None):
+async def _owned(db, clinic, phone, code, day=None, which=None):
     """The caller's own booked appointment, found by phone plus booking code and/or day (D-042:
     no separate lookup step). One message fits wrong code AND wrong phone; two matches are listed
     so the caller can pick."""
@@ -151,17 +155,28 @@ async def _owned(db, phone, code, day=None):
         found = []
     if not found:
         raise ValueError("No booked appointment matches those details and phone number.")
+    if len(found) > 1 and which:  # the caller chose: a time ("5 pm"), or a doctor / specialty word
+        if re.search(r"\d", which):
+            found = [a for a in found if a.start == parse_time(which, clinic)]
+        else:
+            words = [w for w in re.findall(r"[a-z]+", which.lower()) if w not in ("dr", "doctor")]
+            found = [a for a in found
+                     if any(w in f"{a.doctor} {a.specialty}".lower() for w in words)]
     if len(found) > 1:
-        which = "; ".join(f"{a.specialty} with {a.doctor} at {say_time(a.start)}" for a in found)
-        raise ValueError(f"More than one appointment matches: {which}. Ask which one.")
+        listed = "; ".join(f"{a.specialty} with {a.doctor} at {say_time(a.start)}" for a in found)
+        raise ValueError(f"More than one appointment matches: {listed}. Ask which one, then call "
+                         "this tool again with which set to the caller's choice.")
+    if not found:
+        raise ValueError("No booked appointment matches those details and phone number.")
     return found[0]
 
 
 async def prepare_cancel(
-    db, clinic: Clinic, booking_code: str | None, phone: str, day: date | None = None
+    db, clinic: Clinic, booking_code: str | None, phone: str, day: date | None = None,
+    which: str | None = None,
 ) -> PendingAction:
     phone = good_phone(phone)
-    appt = await _owned(db, phone, booking_code, day)
+    appt = await _owned(db, clinic, phone, booking_code, day, which)
     readback = (
         f"cancel the {appt.specialty} consultation with {appt.doctor} on {say_date(appt.day)} "
         f"at {say_time(appt.start)}, for phone number {spoken_phone(phone)}"
@@ -171,10 +186,10 @@ async def prepare_cancel(
 
 async def prepare_reschedule(
     db, clinic: Clinic, booking_code, phone, day: date, at_time, doctor=None, now=None,
-    current_day: date | None = None,
+    current_day: date | None = None, which: str | None = None,
 ) -> PendingAction:
     phone = good_phone(phone)
-    appt = await _owned(db, phone, booking_code, current_day)
+    appt = await _owned(db, clinic, phone, booking_code, current_day, which)
     start = parse_time(at_time, clinic)
     doc = resolve_doctor(clinic, doctor) if doctor else clinic.doctors[appt.doctor]
     if doc.specialty != appt.specialty:

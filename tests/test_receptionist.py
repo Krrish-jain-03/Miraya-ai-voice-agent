@@ -136,13 +136,15 @@ def test_tools_are_registered_with_strict_schemas_within_the_token_budget():
     assert set(by_name) == TOOLS
     assert all(f["strict"] and f["parameters"]["additionalProperties"] is False
                for f in by_name.values())  # fmt: skip
-    # Re-sent on EVERY request against Groq's 8K tokens/minute: about 900 tokens at this size.
-    assert len(json.dumps(schemas)) < 4200
+    # Re-sent on EVERY request against Groq's 8K tokens/minute: about 1000 tokens at this size.
+    # D-047 added phone (check_availability) and which (cancel, reschedule): 4200 -> 4500.
+    assert len(json.dumps(schemas)) < 4500
 
 
 def test_static_prompt_stays_within_budget_and_holds_no_clinic_data():
-    # D-036: about 590 tokens, re-sent on every request; clinic names come from data (rule 9)
-    assert len(BASE_INSTRUCTIONS) < 2900
+    # D-036: about 600 tokens, re-sent on every request; clinic names come from data (rule 9)
+    # D-047 added the early-clash sentence: 2900 -> 3000.
+    assert len(BASE_INSTRUCTIONS) < 3000
     for word in ("Dental", "Skin", "Hair", "root canal", "PRP"):
         assert word not in BASE_INSTRUCTIONS
 
