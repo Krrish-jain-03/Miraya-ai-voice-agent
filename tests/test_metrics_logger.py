@@ -43,8 +43,9 @@ def fire(session, role, text, metrics):
     session.handlers["conversation_item_added"](SimpleNamespace(item=msg))
 
 
-def fire_tools(session, *calls):
-    session.handlers["function_tools_executed"](SimpleNamespace(function_calls=list(calls)))
+def fire_tools(session, *calls, at=0.0):
+    ev = SimpleNamespace(function_calls=list(calls), created_at=at)
+    session.handlers["function_tools_executed"](ev)
 
 
 def test_one_line_per_turn_numbers_only(tmp_path):
@@ -64,7 +65,7 @@ def test_one_line_per_turn_numbers_only(tmp_path):
                         "tts_node_ttfb", "e2e_latency", "llm_input_tokens", "llm_output_tokens",
                         "llm_cached_tokens", "llm_reasoning_tokens", "llm_requests",
                         "llm_cancelled", "llm_models", "tool_calls", "reply_chars",
-                        "interrupted"}  # fmt: skip
+                        "interrupted", "llm_done_after", "tools_done_after"}  # fmt: skip
 
 
 def test_pending_cleared_between_turns(tmp_path):
@@ -102,8 +103,8 @@ def test_tokens_are_per_turn_deltas_and_tool_calls_are_counted_then_reset(tmp_pa
     assert "prepare_booking" not in raw and "9876543210" not in raw  # no names, no arguments
 
 
-def llm_request(session, cancelled=False, model="openai/gpt-oss-120b"):
-    m = LLMMetrics(label="groq", request_id="r", timestamp=0.0, duration=0.1, ttft=0.1,
+def llm_request(session, cancelled=False, model="openai/gpt-oss-120b", ended=0.0):
+    m = LLMMetrics(label="groq", request_id="r", timestamp=ended, duration=0.1, ttft=0.1,
                    cancelled=cancelled, completion_tokens=0, prompt_tokens=0,
                    prompt_cached_tokens=0, total_tokens=0, tokens_per_second=0.0,
                    metadata=Metadata(model_name=model, model_provider="x"))  # fmt: skip
@@ -200,3 +201,33 @@ def test_fixed_tags_mark_every_row_so_an_ab_test_splits_by_field(tmp_path):
     fire(s, "assistant", "c", {"e2e_latency": 2.0})
     lines = [json.loads(x) for x in log.read_text().splitlines()]
     assert [r["stt_path"] for r in lines] == ["inference", "inference"]
+
+
+def test_a_tool_turn_is_split_into_stages_on_the_read_back_row(tmp_path):
+    """D-052: tool call written -> tools done -> read-back audio, all from the caller's end."""
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    st = SimpleNamespace
+    s.handlers["user_state_changed"](st(old_state="listening", new_state="speaking",
+                                        speech_timestamp=None, created_at=99.0))
+    llm_request(s, ended=99.8)  # a preemptive request that finished before the caller did
+    s.handlers["user_state_changed"](st(old_state="speaking", new_state="listening",
+                                        speech_timestamp=100.0, created_at=100.2))
+    fire(s, "user", "book it", {})
+    llm_request(s, ended=101.4)  # the tool call is written
+    llm_request(s, cancelled=True, ended=101.5)  # discarded: no stage
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=101.9))
+    fire(s, "assistant", "One moment", {})  # the filler
+    fire_tools(s, "prepare_booking", at=102.6)
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=103.1))
+    fire(s, "assistant", "To confirm: ...", {})  # the read-back
+
+    filler, readback = (json.loads(x) for x in log.read_text().splitlines())
+    assert filler["llm_done_after"] == [-0.2, 1.4] and filler["tools_done_after"] == []
+    assert readback["llm_done_after"] == [-0.2, 1.4]  # kept for the whole caller turn
+    assert readback["tools_done_after"] == [2.6] and readback["heard_after"] == 3.1
+    s.handlers["user_state_changed"](st(old_state="listening", new_state="speaking",
+                                        speech_timestamp=None, created_at=110.0))
+    fire(s, "assistant", "next", {})
+    assert json.loads(log.read_text().splitlines()[-1])["tools_done_after"] == []  # reset

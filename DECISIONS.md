@@ -489,3 +489,13 @@ Template:
 - **Alternatives rejected:** keeping the plugin until a larger sample (the gap is consistent turn by turn, and switching back is one variable); Flux with its own turn detection (two changes at once, see D-049).
 - **Why:** About 0.2 s off every turn for about $0.005 per minute, and the one-time Deepgram credit is no longer spent on speech-to-text.
 - **Measurable impact:** Watch over the next calls: `transcription_delay` P50 near 0.3 s, turns above 1.4 s, and phone numbers read back correctly (accuracy is not in the metrics). Inference spend comes from the $2.50 Build credit shared with Gemma: check the dashboard before the Phase 5 evaluation run.
+
+## D-052: Stage timing for tool turns, and min_delay 0.3 to 0.2
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 9)
+- **Evidence:** D-049 A/B: read-back turns are the slowest (heard 3.9 to 5.0 s on both paths), but the log could not say where that time goes. With Inference STT the final transcript arrives at 0.30 s (P50) and the turn ends at 0.61 s: the remaining gap is the endpointing `min_delay` of 0.3 s.
+- **Decision:** (1) Each metrics row now has `llm_done_after` (seconds from the end of the caller's voice to each finished LLM request) and `tools_done_after` (to each finished tool batch). They are kept for the whole caller turn, so the read-back row shows the full chain: tool call written, tools done, `heard_after` (first audio). Negative values are preemptive requests that finished before the caller stopped. Numbers only: no tool names or arguments. (2) `min_delay` 0.3 to 0.2 s; `max_delay` stays 1.2 s, so a turn the detector thinks is unfinished (a phone number in pieces) still waits.
+- **Alternatives rejected:** timing inside each tool (would only see the database, not the model writing the call or the speech after it); OpenTelemetry tracing (a new dependency and a backend to read it, for three numbers); dynamic endpointing (adapts within the call, so two calls stop being comparable, the reason D-038 chose fixed).
+- **Why:** Measure the largest remaining delay before changing it; take the 0.1 s that is now visibly a fixed wait.
+- **Measurable impact:** To verify on the next call: `end_of_turn_delay` P50 near 0.5 s (from 0.61), no cut-off phone numbers, and the stage split of every read-back. 1 new logger test.

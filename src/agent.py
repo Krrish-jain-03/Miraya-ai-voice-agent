@@ -69,7 +69,9 @@ async def entrypoint(ctx: JobContext) -> None:
             turn_detection=inference.TurnDetector(version="v1-mini"),  # local CPU, free
             # D-038: the turn detector holds a doubtful turn open for max_delay (default 2.5 s:
             # 6 of 21 turns in the 12-06 call). Cap it at 1.2 s; fixed so calls compare cleanly.
-            endpointing={"mode": "fixed", "min_delay": 0.3, "max_delay": 1.2},
+            # D-052: min_delay 0.3 -> 0.2. With Inference STT the transcript lands at 0.30 s and
+            # the turn ended at 0.61 s: the gap was this wait. A doubtful turn still gets 1.2 s.
+            endpointing={"mode": "fixed", "min_delay": 0.2, "max_delay": 1.2},
             # barge-in via VAD (no cloud quota); a coughed "uh" or a breath must not cut the
             # agent off, so an interruption needs 0.7 s of sound AND at least 2 transcribed words
             interruption={"enabled": True, "mode": "vad", "min_duration": 0.7, "min_words": 2},

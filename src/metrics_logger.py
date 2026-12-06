@@ -42,6 +42,12 @@ def _heard_after(heard: dict) -> dict:
     return {"heard_after": round(start - end, 3)}
 
 
+def _after(end: float | None, marks: list[float]) -> list[float]:
+    """Each mark as seconds after the caller stopped speaking. Negative: it began before that
+    (a preemptive request). Wall clock throughout: the SDK stamps all of these with time.time()."""
+    return [] if end is None else [round(t - end, 3) for t in marks]
+
+
 def attach_metrics_logger(
     session: AgentSession, path: Path = LOG_PATH, tags: dict | None = None
 ) -> None:
@@ -57,12 +63,17 @@ def attach_metrics_logger(
     turn = {"tools": 0, "requests": 0, "cancelled": 0}  # counts since the previous reply
     models: list[str] = []  # which LLMs served this turn: shows a Groq -> Gemma fallback (D-037)
     heard = {"user_end": None, "agent_start": None}  # wall-clock seconds (D-041)
+    # D-052: where a tool turn's time goes. Kept for the whole caller turn (not reset per reply),
+    # so the read-back's row shows every stage: tool call written -> tools done -> first audio.
+    stages: dict[str, list[float]] = {"llm_end": [], "tools_end": []}
     path.parent.mkdir(parents=True, exist_ok=True)
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
         if ev.new_state == "speaking":
             heard.update(user_end=None, agent_start=None)  # a new user turn: forget the last one
+            stages["llm_end"].clear()
+            stages["tools_end"].clear()
         elif ev.old_state == "speaking" and ev.new_state == "listening":
             heard["user_end"] = ev.speech_timestamp or ev.created_at  # when the voice stopped
         elif ev.new_state == "away":
@@ -76,11 +87,14 @@ def attach_metrics_logger(
     @session.on("function_tools_executed")
     def _on_tools(ev) -> None:
         turn["tools"] += len(ev.function_calls)  # a count only: never names or arguments (PII)
+        stages["tools_end"].append(ev.created_at)
 
     def _on_llm_metrics(m) -> None:  # per-plugin event; only the session-level one is deprecated
         if isinstance(m, LLMMetrics):
             turn["requests"] += 1
             turn["cancelled"] += bool(m.cancelled)
+            if not m.cancelled:
+                stages["llm_end"].append(m.timestamp)  # stamped when the request finished
             name = m.metadata.model_name if m.metadata else None
             if name and name not in models:
                 models.append(name)
@@ -102,6 +116,8 @@ def attach_metrics_logger(
                 **pending,
                 **pick(item.metrics, AGENT_FIELDS),
                 **_heard_after(heard),
+                "llm_done_after": _after(heard["user_end"], stages["llm_end"]),
+                "tools_done_after": _after(heard["user_end"], stages["tools_end"]),
                 **{name: totals[f] - seen[f] for f, name in USAGE_FIELDS.items()},
                 "llm_requests": turn["requests"],
                 "llm_cancelled": turn["cancelled"],
