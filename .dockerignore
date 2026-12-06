@@ -48,3 +48,4 @@ coverage/
 .cursor/
 CLAUDE.md
 AGENTS.md
+scripts/
