@@ -449,3 +449,13 @@ Template:
 - **Alternatives rejected:** refusing on phone alone (a family often shares one phone, and the database rule is per patient, so a different name is allowed); asking for the phone before anything else on every call (slower for every caller to protect a rare case); letting the model pick the match itself (it picks a guess; the read-back would then be the only guard).
 - **Why:** The refusal must come when the caller has said the day and time, not after five more questions. A tool that reports an ambiguity must also accept the answer.
 - **Measurable impact:** 2 new tests, ruff clean. The size budgets rise: tool schemas 4200 to 4500 characters, prompt 2900 to 3000 (about 70 tokens per request, cached). Cost: one more database query (about 50 to 150 ms) in `prepare_booking`. Verify: a second booking at the same time is refused in the turn after the time is said, and a cancel with two matches ends in one read-back.
+
+## D-048: A phone number heard once in a call is reused for the clash check
+
+- **Date:** 2026-12-06
+- **Phase:** 3 (booking tools), follow-up to D-047 after live call 7b
+- **Evidence:** The caller booked once (number given and read back), then asked for a second appointment at the same day and time. The agent asked for the phone number again before it would check. D-047's prompt line said "pass their phone (ask for it first)", and the model took it literally.
+- **Decision:** `require_heard_phone` stores the number it has checked against the caller's words in `CallState.caller_phone`. `check_availability` uses it when the model passes none, so a clash with the caller's own appointment is told in the next turn with no question. The prompt asks for the number only if the caller has not said it in this call. Without a name, the clash text adds "if the booking is for a different person, carry on" (the database rule is per patient, and families share phones).
+- **Alternatives rejected:** letting the model refuse from the chat history (it sees only this call: a booking from another call is invisible, and a failed or cancelled booking still looks real in the transcript; booking facts come from the database, rule 3); asking for the number at the start of every call (slower for every caller to serve a rare case).
+- **Why:** Code already knows a verified number; making the caller repeat it is friction with no safety gain.
+- **Measurable impact:** 1 new test (book, then a same-time check without a phone is refused). 163 receptionist and lookup tests pass. No extra query: the check was already in `check_availability`.

@@ -128,7 +128,7 @@ async def availability_text(
     spec = doc.specialty if doc else resolve_specialty(clinic, specialty)
     when = parse_time(at_time, clinic) if at_time else None
     if phone and when and (clash := await patient_clash(db, phone, day, when)):
-        return clash
+        return f"{clash} If the new booking is for a different person, carry on."  # no name yet
     result = await diagnose(db, clinic, day, when, spec, doc, now or datetime.now(UTC))
     return result.text()
 

@@ -67,8 +67,8 @@ BASE_INSTRUCTIONS = (
     "booking code), then call prepare_cancel or prepare_reschedule directly: they find the "
     "appointment themselves, and if two match they say so, so ask which. Use "
     "find_my_appointments only to tell a caller what they have booked. "
-    "If the caller has an appointment or wants another, pass their phone to check_availability "
-    "(ask for it first) so a clash is told at once. "
+    "If the caller wants another appointment and has not said their phone number in this call, "
+    "ask for it first and pass it to check_availability. "
     "A prepare tool speaks the read-back and asks for the confirmation itself, so never "
     "ask the caller to confirm, and say nothing after it. "
     "If the caller corrects anything, call the prepare tool again with the corrected details; "
@@ -233,6 +233,7 @@ class CallState:
 
     ready: asyncio.Task  # resolves to (pool, clinic); started at call start, awaited by tools
     pending: actions.PendingAction | None = None  # the one action awaiting the caller's yes
+    caller_phone: str | None = None  # the last number a tool accepted as said by the caller
 
 
 async def open_call() -> tuple[asyncpg.Pool, Clinic]:
@@ -323,6 +324,7 @@ def require_heard_phone(ctx: RunContext[CallState], phone: str) -> None:
         raise ToolError(
             "That phone number is not what the caller said. Ask them to say their number again."
         )
+    ctx.userdata.caller_phone = wanted  # heard and checked: later checks may reuse it
 
 
 def heard_doctor(ctx: RunContext[CallState], doctor: str | None) -> str | None:
@@ -531,6 +533,7 @@ class Receptionist(Agent):
         phone: if the caller said it: reports a clash with their own appointment."""
         if phone:
             require_heard_phone(ctx, phone)
+        phone = phone or ctx.userdata.caller_phone  # D-048: a number heard earlier counts too
         return await guarded(
             ctx,
             lambda p, c: availability_text(

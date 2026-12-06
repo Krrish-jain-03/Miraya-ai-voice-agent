@@ -796,3 +796,23 @@ def test_a_primary_that_sends_no_words_in_time_is_replaced(monkeypatch):
         return await asyncio.wait_for(_reply(slow), 3), await _reply(fast)
 
     assert asyncio.run(go()) == ("backup", "fast")  # a prompt primary is left alone
+
+
+def test_a_second_booking_at_the_same_time_is_refused_without_asking_for_the_number_again(db):
+    """Call 7b: the number was given for the first booking, then asked for again (D-048)."""
+
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            await prepare(agent, ctx, **BOOKING | {"day": DAYS[8]})
+            with pytest.raises(StopResponse):
+                await call(agent, "confirm_pending", ctx)
+            # the model passes no phone: the number heard for the first booking is reused
+            return await call(agent, "check_availability", ctx, specialty="Skin",
+                              day=DAYS[8], at_time="11:00")  # fmt: skip
+        finally:
+            await pool.close()
+
+    text = asyncio.run(go())
+    assert text.startswith("This patient already has a Dental appointment with Dr. Priya Joshi")
+    assert "different person" in text  # no name yet: a family member on this phone may go ahead
