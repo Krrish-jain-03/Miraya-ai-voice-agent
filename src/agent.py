@@ -32,16 +32,32 @@ logger = logging.getLogger("agent")
 load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
 
 server = AgentServer()
-STT_PATHS = ("inference", "plugin")
+PATHS = ("inference", "plugin")
+
+
+def _path(var: str, default: str) -> str:
+    """Which way to reach a model (D-049, D-055). A typo stops the agent at start: a silent
+    default would make an A/B compare the same path twice."""
+    path = os.environ.get(var, default).strip().lower()
+    if path not in PATHS:
+        raise ValueError(f"{var} must be one of {PATHS}, not {path!r}")
+    return path
+
+
+def make_tts():
+    """D-055 A/B: the same Aura-2 Asteria voice, reached directly (plugin, our Deepgram key) or
+    through LiveKit Inference. Default plugin until the A/B decides. Returns (tts, path)."""
+    path = _path("TTS_PATH", "plugin")
+    if path == "inference":
+        return inference.TTS("deepgram/aura-2", voice="asteria", language="en"), path
+    return deepgram.TTS(model="aura-2-asteria-en"), path
 
 
 def make_stt():
     """The same Nova-3 model through LiveKit Inference (default since D-051: final transcript
     0.30 s against 0.49 s at P50 in the D-049 A/B) or directly with our Deepgram key (plugin,
     the fallback). Returns (stt, path)."""
-    path = os.environ.get("STT_PATH", "inference").strip().lower()
-    if path not in STT_PATHS:
-        raise ValueError(f"STT_PATH must be one of {STT_PATHS}, not {path!r}")
+    path = _path("STT_PATH", "inference")
     if path == "inference":
         stt = inference.STT("deepgram/nova-3", language="en", extra_kwargs={"numerals": True})
     else:
@@ -54,6 +70,7 @@ async def entrypoint(ctx: JobContext) -> None:
     state = CallState(ready=asyncio.create_task(open_call()))  # DB connects while models load
     model = make_session_llm()  # Gemma on LiveKit Inference, then Groq (D-043)
     stt, stt_path = make_stt()
+    tts, tts_path = make_tts()
 
     @model.on("llm_availability_changed")
     def _on_llm_switch(ev) -> None:  # a model name only: no call content
@@ -63,7 +80,7 @@ async def entrypoint(ctx: JobContext) -> None:
         userdata=state,
         stt=stt,
         llm=model,
-        tts=deepgram.TTS(model="aura-2-asteria-en"),
+        tts=tts,
         vad=silero.VAD.load(),
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(version="v1-mini"),  # local CPU, free
@@ -85,7 +102,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # after a read timeout pays for the whole prompt again.
         conn_options=SessionConnectOptions(llm_conn_options=APIConnectOptions(max_retry=1)),
     )
-    attach_metrics_logger(session, tags={"stt_path": stt_path})  # every row says which path
+    attach_metrics_logger(session, tags={"stt_path": stt_path, "tts_path": tts_path})
     attach_silence_guard(session)
 
     async def delete_room() -> None:  # a closed session must also disconnect the caller

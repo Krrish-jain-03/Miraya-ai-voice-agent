@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from livekit.agents import inference  # noqa: E402
 from livekit.plugins import deepgram  # noqa: E402
 
-from agent import make_stt  # noqa: E402
+from agent import make_stt, make_tts  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -44,3 +44,22 @@ def test_a_typo_fails_at_start_instead_of_silently_using_a_default(monkeypatch):
     monkeypatch.setenv("STT_PATH", "inferance")
     with pytest.raises(ValueError, match="STT_PATH must be one of"):
         make_stt()
+
+
+def test_tts_default_is_the_plugin_until_the_ab_decides(monkeypatch):
+    monkeypatch.delenv("TTS_PATH", raising=False)
+    tts, path = make_tts()
+    assert path == "plugin" and isinstance(tts, deepgram.TTS)
+
+
+def test_tts_inference_path_keeps_the_same_voice(monkeypatch):
+    monkeypatch.setenv("TTS_PATH", "inference")
+    tts, path = make_tts()
+    assert path == "inference" and isinstance(tts, inference.TTS)
+    assert tts.model == "deepgram/aura-2" and tts._opts.voice == "asteria"
+
+
+def test_a_tts_path_typo_fails_at_start(monkeypatch):
+    monkeypatch.setenv("TTS_PATH", "infer")
+    with pytest.raises(ValueError, match="TTS_PATH must be one of"):
+        make_tts()

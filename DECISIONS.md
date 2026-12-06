@@ -519,3 +519,13 @@ Template:
 - **Alternatives rejected:** a hard-coded body-part map (code, not data: rule 9); letting the model pick after the question (the model must not choose the specialty: D-037); changing the interruption rule (2 words, 0.7 s) without evidence that the first "skin" fell inside agent speech.
 - **Why:** A one-word answer to our own question must be enough. A wait the caller feels must be in the log.
 - **Measurable impact:** 3 new routing cases (skin, scalp, still ambiguous), 1 logger test; 42 targeted tests pass. Open, to read in the next call: whether a single-word reply spoken over the agent is lost, and why 4 of 6 turns in this call waited the full 1.2 s `max_delay` (short answers like "skin" score low on the turn detector).
+
+## D-055: A/B the text-to-speech network path
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 10)
+- **Evidence:** Call 10 stage split: on plain turns the reply text is finished at 0.9 to 1.4 s after the caller stops, but heard only at 1.6 to 2.1 s; TTS first byte was 0.42 to 0.60 s (0.30 to 0.39 s in earlier calls) plus about 0.3 s to playout. TTS still goes directly to Deepgram over the local network, the path that cost speech-to-text 0.19 s (D-049, D-051).
+- **Decision:** `TTS_PATH=plugin|inference` (default plugin until measured) reaches the same Aura-2 Asteria voice directly or through LiveKit Inference (`deepgram/aura-2`, voice `asteria`, English). Rows carry `tts_path`. One shared `_path` check for both flags: a typo stops the agent at start.
+- **Alternatives rejected:** preemptive TTS in the same step (two changes in one call: the A/B could not say which helped; it comes next); a different voice or model (changes what callers hear, and the variable).
+- **Why:** The same one-variable test that moved speech-to-text, on the stage that is now the largest after the LLM.
+- **Measurable impact:** To measure: one call per path, same script; `tts_node_ttfb` P50 and `heard_after` P50. Cost through Inference: $30 per million characters (about 0.02 US cents per call).
