@@ -469,3 +469,13 @@ Template:
 - **Alternatives rejected:** Deepgram Flux (`STTv2`) with its own end-of-turn model (changes the model and the turn detector at once; two variables, before the evaluation run); preemptive TTS (needs a lead time we do not have); `min_delay` 0.3 to 0.2 (at most 0.1 s per turn).
 - **Why:** The variable cost is the transcript, not the LLM. One variable changes (the network path), the model stays, so a difference is attributable.
 - **Measurable impact:** To measure: one call per path with the same script; `transcription_delay` P50, P95 and turns over 1.4 s, plus `heard_after` P50. Inference costs $0.0048 per minute from the $2.50 Build credit shared with Gemma. If Inference is not faster, the stalls are on the local network and the remedy is hosting the agent on LiveKit Cloud (Phase 6).
+
+## D-050: Spoken times are turned into clock times by code
+
+- **Date:** 2026-12-06
+- **Phase:** 3 (booking tools), found in a live call
+- **Evidence:** The caller said "eleven in the morning"; the agent replied "can you please say 11 AM". The prompt tells the model to pass times exactly as said, and `parse_time` accepted only digit forms (11, 11 am, 11:30), so the tool returned "could not understand" with the hint "e.g. 10 AM or 2:30 PM", which the model read out as a format demand.
+- **Decision:** `spoken_time` normalises before the digit parser: number words (eleven, forty five), day parts (morning, afternoon, evening, night, noon), half past, quarter past and quarter to, o'clock and fillers (at, around). Digit forms pass through untouched. Any unknown word still means "not understood" (no guessing). The help text now says "ask again what time they would like", with no example format.
+- **Alternatives rejected:** a prompt rule telling the model to convert times itself (the model would then change what the caller said, against "never change or round a time"; code is testable); a date/time NLP library (a dependency for about 40 lines, and it guesses on vague phrases such as "noon-ish" or "eleven or twelve", which must be asked again).
+- **Why:** Callers say times in words; asking for a format is the worst kind of friction on a phone call.
+- **Measurable impact:** 18 new cases (14 understood, 4 still asked again); 240 lookup, availability, action and receptionist tests pass. No latency change: pure string work.

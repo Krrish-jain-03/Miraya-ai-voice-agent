@@ -76,10 +76,58 @@ def parse_day(text: str, today: date) -> date:
     raise ValueError(DAY_HELP)
 
 
-TIME_HELP = "I could not understand that time. Ask the caller for it again, e.g. 10 AM or 2:30 PM."
+TIME_HELP = "I could not understand that time. Ask the caller again what time they would like."
 
 
 AMPM_HELP = "That time could be AM or PM. Ask the caller: AM or PM?"
+NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen".split())} | {
+    "oh": 0, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}  # fmt: skip
+DAY_PARTS = {"am": "am", "morning": "am", "pm": "pm", "afternoon": "pm", "evening": "pm",
+             "night": "pm", "tonight": "pm", "noon": "pm", "midday": "pm"}  # fmt: skip
+TIME_FILLER = {"in", "the", "at", "around", "about", "oclock", "o", "clock", "sharp", "by"}
+DIGIT_TIME = re.compile(r"(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\.?")
+
+
+def spoken_time(text: str) -> str:
+    """ "eleven in the morning", "half past 5 in the evening", "quarter to 2", "noon" -> "11:00 am",
+    "5:30 pm", "1:45", "12:00 pm" (live call 2026-12-06: the caller was asked to say "11 AM").
+    Digit forms pass through unchanged; an unknown word means the time was not understood."""
+    t = text.strip().lower()
+    if DIGIT_TIME.fullmatch(t):
+        return t
+    t = re.sub(r"\b([ap])\.\s?m\.?", r"\1m", t).replace("o'clock", " ")
+    nums, part, offset = [], "", None  # offset: minutes for half/quarter past, -15 for quarter to
+    words = re.findall(r"\d{1,2}:\d{2}|\d+|[a-z]+", t)
+    for i, w in enumerate(words):
+        if w in ("noon", "midday"):
+            nums = [12]
+        if w in DAY_PARTS:
+            part = DAY_PARTS[w]
+        elif ":" in w:
+            nums += [int(x) for x in w.split(":")]
+        elif w.isdigit():
+            nums.append(int(w))
+        elif w in NUMBER_WORDS:
+            n = NUMBER_WORDS[w]  # "forty five": a tens word joins the unit that follows it
+            if nums and nums[-1] in (20, 30, 40, 50) and n < 10 and words[i - 1] != "past":
+                nums[-1] += n
+            else:
+                nums.append(n)
+        elif w == "half" or w == "quarter":
+            offset = 30 if w == "half" else 15
+        elif w == "to" and offset == 15:
+            offset = -15
+        elif w not in TIME_FILLER and w != "past":
+            raise ValueError(TIME_HELP)
+    if offset is not None and len(nums) == 1:
+        hour, minute = (nums[0], offset) if offset > 0 else ((nums[0] - 2) % 12 + 1, 45)
+    elif len(nums) in (1, 2) and offset is None:
+        hour, minute = nums[0], nums[1] if len(nums) == 2 else 0
+    else:
+        raise ValueError(TIME_HELP)
+    return f"{hour}:{minute:02d} {part}".strip()
 
 
 def parse_time(text: str, clinic: Clinic | None = None) -> time:
@@ -87,7 +135,7 @@ def parse_time(text: str, clinic: Clinic | None = None) -> time:
 
     A bare 1-12 has no AM/PM: it means the reading that falls inside the clinic's hours (a bare
     "1" was read as 1 AM and the caller heard "no slot at 1 PM"). Both fit: the caller is asked."""
-    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\.?", text.strip().lower())
+    m = DIGIT_TIME.fullmatch(spoken_time(text))
     if not m:
         raise ValueError(TIME_HELP)
     hour, minute, half = int(m[1]), int(m[2] or 0), m[3]

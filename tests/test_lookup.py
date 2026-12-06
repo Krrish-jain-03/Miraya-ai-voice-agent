@@ -217,3 +217,23 @@ def test_working_hours_are_put_in_words():
         "Dr. A": "Monday to Saturday, 8:00 AM to 11:00 AM",
         "Dr. B": "Monday, Wednesday, 4:00 PM to 7:30 PM",
     }
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [("eleven in the morning", time(11)), ("11 in the morning", time(11)),
+     ("at 11 a.m.", time(11)), ("half past five in the evening", time(17, 30)),
+     ("quarter past ten", time(10, 15)), ("quarter to two in the afternoon", time(13, 45)),
+     ("quarter to one", time(12, 45)), ("noon", time(12)), ("eleven thirty", time(11, 30)),
+     ("five forty five pm", time(17, 45)), ("twelve thirty in the afternoon", time(12, 30)),
+     ("two o'clock", time(14)), ("around 4 in the evening", time(16)), ("11 30", time(11, 30))],
+)  # fmt: skip
+def test_spoken_times_are_understood_without_asking_for_a_format(said, expected):
+    """Live call 2026-12-06: "eleven in the morning" made the agent ask the caller to say 11 AM."""
+    assert parse_time(said, _open_10_to_8()) == expected
+
+
+@pytest.mark.parametrize("said", ["the morning", "nine eight seven", "eleven or twelve", "soon"])
+def test_spoken_times_that_are_not_one_time_are_still_asked_again(said):
+    with pytest.raises(ValueError, match="could not understand that time"):
+        parse_time(said, _open_10_to_8())
