@@ -127,3 +127,32 @@ agent runs next to the database.
 - Tool turns 2.1 to 3.5 s; the read-back arrives 2 to 2.5 s after the filler.
 - Floor of a plain turn: end-of-turn 0.6 + first token 0.5-0.7 + TTS 0.35-0.5 + about 0.3 = about 1.8 s.
   Only overlapping stages (preemptive generation) can get below that.
+
+### Call 8, 2026-12-06 16:5x, 34 turns: second booking refused, cancel of one of two. Code: D-046 to D-048
+
+| stage | n | P50 | P95 | max |
+|---|---|---|---|---|
+| transcription_delay | 24 | 0.65 | 2.65 | 3.74 |
+| end_of_turn_delay | 24 | 0.77 | 2.66 | 3.74 |
+| llm_node_ttft | 17 | 0.69 | 1.15 | 1.75 |
+| tts_node_ttfb | 34 | 0.39 | 0.98 | 1.51 |
+| heard_after | 30 | 2.90 | 6.43 | 7.62 |
+
+- Slow end of call: 4 turns waited 2.6 to 3.7 s for the final transcript; Deepgram TTS first byte rose at the same time (0.8 to 1.5 s). LLM unaffected (96-97% cached).
+- D-045 preemptive generation: `llm_cancelled` 0 in every turn, lead time 0.03 to 0.5 s. Little to overlap.
+
+### A/B (D-049), 2026-12-06 17:53 and 17:56, same 12-turn script, back to back
+
+| stage | plugin (direct Deepgram) P50 / P95 | inference (LiveKit Inference) P50 / P95 | change in P50 |
+|---|---|---|---|
+| transcription_delay | 0.49 / 1.32 (n=10) | **0.30** / 1.37 (n=9) | **-0.19 s** |
+| end_of_turn_delay | 0.69 / 1.33 | 0.61 / 1.38 | -0.08 s |
+| llm_node_ttft | 0.48 / 1.07 | 0.48 / 0.62 | 0 |
+| tts_node_ttfb | 0.30 / 0.49 | 0.32 / 0.52 | 0 |
+| heard_after | 2.14 / 4.24 (n=13) | **1.93** / 5.03 (n=11) | **-0.21 s** |
+
+- Separation, not noise: inference finals were 0.20 to 0.31 s on 6 of 9 turns; the plugin's were 0.38 to 0.49 s on 8 of 10. Each call had one outlier (1.32 s and 1.37 s).
+- Neither call reproduced call 8's 2.6 to 3.7 s stalls, so those were most likely transient network trouble.
+- With inference, the turn now waits about 0.3 s after the transcript (end of turn 0.61 against transcript 0.30): that is `min_delay`.
+- Read-back turns stay the slowest (heard 3.9 to 5.0 s in both calls).
+- Small sample (one call each, about 10 turns).
