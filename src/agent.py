@@ -11,6 +11,7 @@ from livekit.agents import (
     APIConnectOptions,
     CloseEvent,
     JobContext,
+    JobProcess,
     SessionConnectOptions,
     TurnHandlingOptions,
     cli,
@@ -31,7 +32,15 @@ from receptionist import (
 logger = logging.getLogger("agent")
 load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
 
-server = AgentServer()
+
+
+def prewarm(proc: JobProcess) -> None:
+    """Once per worker process, before any call: the VAD model is read-only, so every call in
+    this process shares it instead of loading its own while the caller waits (D-056)."""
+    proc.userdata["vad"] = silero.VAD.load()
+
+
+server = AgentServer(setup_fnc=prewarm)
 PATHS = ("inference", "plugin")
 
 
@@ -81,7 +90,7 @@ async def entrypoint(ctx: JobContext) -> None:
         stt=stt,
         llm=model,
         tts=tts,
-        vad=silero.VAD.load(),
+        vad=ctx.proc.userdata["vad"],
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(version="v1-mini"),  # local CPU, free
             # D-038: the turn detector holds a doubtful turn open for max_delay (default 2.5 s:

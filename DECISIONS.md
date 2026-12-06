@@ -529,3 +529,13 @@ Template:
 - **Alternatives rejected:** preemptive TTS in the same step (two changes in one call: the A/B could not say which helped; it comes next); a different voice or model (changes what callers hear, and the variable).
 - **Why:** The same one-variable test that moved speech-to-text, on the stage that is now the largest after the LLM.
 - **Measurable impact:** To measure: one call per path, same script; `tts_node_ttfb` P50 and `heard_after` P50. Cost through Inference: $30 per million characters (about 0.02 US cents per call).
+
+## D-056: Ship as a container for LiveKit Cloud; prewarm the VAD; metrics to stdout
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency: remove the local network from the measurement) and 6 (packaging), pulled forward
+- **Evidence:** Calls 11 and 12: speech-to-text stalled 2 to 5 s on BOTH paths within minutes, and the direct TTS once took 11.4 s for its first byte. The shared part is the network between this PC and every service, which code cannot fix. One call per path from this PC also gave opposite A/B results an hour apart (D-049 against calls 11-12).
+- **Decision:** A Dockerfile from LiveKit's uv template, adapted: Python 3.12, `uv sync --locked --no-dev`, model files downloaded at build time into `/app` (`HF_HOME`), unprivileged user, `start` command. `.dockerignore` keeps `.env*`, `logs/`, `tests/`, docs and git out of the build context. The Silero VAD moves to `AgentServer(setup_fnc=prewarm)`, loaded once per worker process instead of at the start of every call (console runs the same hook). With `METRICS_STDOUT=1` (set in the image) each metrics row is also logged, so `lk agent logs` can read it; numbers only, as in the file.
+- **Alternatives rejected:** keep measuring from the PC (stalls dominate the tail and every A/B); a self-hosted VM (a second platform to run, and LiveKit Cloud is free on the Build plan for 1,000 session minutes); shipping metrics to a database table (more code, and the session data would then live in two places).
+- **Why:** The agent next to LiveKit, Inference and Deepgram keeps only the caller's own audio on the home network, over WebRTC, which is built for it. Every later A/B becomes repeatable, and the README benchmarks credible.
+- **Measurable impact:** 3 new tests (stdout metrics carry no caller words; none unless asked; VAD prewarmed). `download-files` verified locally. Not yet built (no Docker on this PC; LiveKit Cloud builds it). Upload waits for the owner: it sends the code and the API keys to LiveKit Cloud.

@@ -253,3 +253,25 @@ def test_a_wait_across_several_stretches_of_speech_is_counted_from_the_first(tmp
     assert one["heard_after"] == 2.5 and one["heard_after_first"] == 10.5
     assert one["user_segments"] == 2
     assert "heard_after_first" not in two
+
+
+def test_metrics_also_go_to_stdout_in_a_container_and_only_numbers(tmp_path, monkeypatch, caplog):
+    """D-056: in LiveKit Cloud the file is out of reach; `lk agent logs` reads stdout."""
+    monkeypatch.setenv("METRICS_STDOUT", "1")
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    with caplog.at_level("INFO", logger="turn_metrics"):
+        fire(s, "user", "my number is 9876543210", {"end_of_turn_delay": 0.5})
+        fire(s, "assistant", "secret reply", {"e2e_latency": 1.0})
+    (msg,) = [r.getMessage() for r in caplog.records if r.name == "turn_metrics"]
+    assert msg.startswith("turn_metrics {") and "9876543210" not in msg and "secret" not in msg
+
+
+def test_no_stdout_metrics_locally_unless_asked(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("METRICS_STDOUT", raising=False)
+    s = FakeSession()
+    attach_metrics_logger(s, tmp_path / "m.jsonl")
+    with caplog.at_level("INFO", logger="turn_metrics"):
+        fire(s, "assistant", "hello", {"e2e_latency": 1.0})
+    assert not [r for r in caplog.records if r.name == "turn_metrics"]

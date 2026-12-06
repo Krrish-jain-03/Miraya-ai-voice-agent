@@ -1,0 +1,50 @@
+# LiveKit's template list, plus this project's own data that must never ship (D-056).
+
+# Secrets: never in the build context or the image
+.env
+.env.*
+!.env.example
+
+# Call metrics and any local logs (numbers only, but they are callers' sessions)
+logs/
+*.log
+
+# Tests and the evaluation harness's scenario data
+tests/
+test/
+evals/
+
+# Python bytecode and artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Virtual environments and caches
+.venv/
+venv/
+.cache/
+.pytest_cache/
+.ruff_cache/
+coverage/
+*.gz
+*.tgz
+.tmp
+
+# VCS, editor, OS
+.git
+.gitignore
+.gitattributes
+.github/
+.idea/
+.vscode/
+.DS_Store
+
+# Docs and coding-agent files
+*.md
+.claude/
+.codex/
+.cursor/
+CLAUDE.md
+AGENTS.md

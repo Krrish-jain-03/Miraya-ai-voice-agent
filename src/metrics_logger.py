@@ -2,6 +2,8 @@
 PII)."""
 
 import json
+import logging
+import os
 import time
 from pathlib import Path
 
@@ -10,6 +12,7 @@ from livekit.agents.llm import ChatMessage
 from livekit.agents.metrics import LLMMetrics
 
 LOG_PATH = Path("logs/metrics.jsonl")
+logger = logging.getLogger("turn_metrics")
 USER_FIELDS = ("transcription_delay", "end_of_turn_delay")
 AGENT_FIELDS = ("llm_node_ttft", "tts_node_ttfb", "e2e_latency")
 # Running LLM totals kept by the SDK (session.usage), and the name each delta is logged under.
@@ -149,5 +152,8 @@ def attach_metrics_logger(
             turn.update(tools=0, requests=0, cancelled=0)
             models.clear()
             pending.clear()
+            line = json.dumps(record)
             with path.open("a", encoding="utf-8") as f:  # tiny append; a crash loses <=1 line
-                f.write(json.dumps(record) + "\n")
+                f.write(line + "\n")
+            if os.environ.get("METRICS_STDOUT") == "1":  # D-056: a container's file is out of
+                logger.info("turn_metrics %s", line)  # reach; `lk agent logs` reads stdout

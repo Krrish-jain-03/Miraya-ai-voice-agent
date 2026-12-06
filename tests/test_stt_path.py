@@ -63,3 +63,18 @@ def test_a_tts_path_typo_fails_at_start(monkeypatch):
     monkeypatch.setenv("TTS_PATH", "infer")
     with pytest.raises(ValueError, match="TTS_PATH must be one of"):
         make_tts()
+
+
+def test_the_vad_is_loaded_once_per_worker_process_not_per_call():
+    """D-056: prewarm puts the VAD in proc.userdata; the entrypoint reads it from there."""
+    import inspect
+    from types import SimpleNamespace
+
+    import agent
+
+    proc = SimpleNamespace(userdata={})
+    agent.prewarm(proc)
+    assert proc.userdata["vad"] is not None
+    assert agent.server.setup_fnc is agent.prewarm
+    src = inspect.getsource(agent.entrypoint)
+    assert 'ctx.proc.userdata["vad"]' in src and "VAD.load(" not in src
