@@ -42,7 +42,9 @@ def _heard_after(heard: dict) -> dict:
     return {"heard_after": round(start - end, 3)}
 
 
-def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
+def attach_metrics_logger(
+    session: AgentSession, path: Path = LOG_PATH, tags: dict | None = None
+) -> None:
     """One JSON line per turn: user-side fields are held until the agent's reply arrives.
 
     Per-turn tokens are the difference between two running totals, so a turn that needed a tool
@@ -107,6 +109,7 @@ def attach_metrics_logger(session: AgentSession, path: Path = LOG_PATH) -> None:
                 "tool_calls": turn["tools"],
                 "reply_chars": len(item.text_content or ""),  # a length only, never the words
                 "interrupted": bool(item.interrupted),  # True: the caller heard only part of it
+                **(tags or {}),  # fixed per call, e.g. which STT path (D-049): never caller data
             }
             seen.update(totals)
             turn.update(tools=0, requests=0, cancelled=0)

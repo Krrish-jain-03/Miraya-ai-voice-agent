@@ -459,3 +459,13 @@ Template:
 - **Alternatives rejected:** letting the model refuse from the chat history (it sees only this call: a booking from another call is invisible, and a failed or cancelled booking still looks real in the transcript; booking facts come from the database, rule 3); asking for the number at the start of every call (slower for every caller to serve a rare case).
 - **Why:** Code already knows a verified number; making the caller repeat it is friction with no safety gain.
 - **Measurable impact:** 1 new test (book, then a same-time check without a phone is refused). 163 receptionist and lookup tests pass. No extra query: the check was already in `check_availability`.
+
+## D-049: A/B the speech-to-text network path (direct Deepgram vs LiveKit Inference)
+
+- **Date:** 2026-12-06
+- **Phase:** 4 (latency tuning, change 7)
+- **Evidence:** Call 8 (34 turns): `transcription_delay` P50 0.65 s but P95 2.65 s, max 3.74 s; 4 turns near the end took 2.6 to 3.7 s for the final transcript, while the LLM stayed at 0.45 to 1.15 s first token (96-97% cached). Deepgram TTS first byte rose at the same moment (0.8 to 1.5 s against 0.37 s). D-045 gained little: `llm_cancelled` 0 in every turn and `preemptive_lead_time` 0.03 to 0.5 s, because the turn commits right after the late final transcript.
+- **Decision:** `STT_PATH=plugin|inference` (default plugin) picks how the same Nova-3 model (English, numerals on) is reached: directly with our Deepgram key, or through LiveKit Inference. Every metrics row carries `stt_path`, so the comparison is one filter. A wrong value fails at start.
+- **Alternatives rejected:** Deepgram Flux (`STTv2`) with its own end-of-turn model (changes the model and the turn detector at once; two variables, before the evaluation run); preemptive TTS (needs a lead time we do not have); `min_delay` 0.3 to 0.2 (at most 0.1 s per turn).
+- **Why:** The variable cost is the transcript, not the LLM. One variable changes (the network path), the model stays, so a difference is attributable.
+- **Measurable impact:** To measure: one call per path with the same script; `transcription_delay` P50, P95 and turns over 1.4 s, plus `heard_after` P50. Inference costs $0.0048 per minute from the $2.50 Build credit shared with Gemma. If Inference is not faster, the stalls are on the local network and the remedy is hosting the agent on LiveKit Cloud (Phase 6).

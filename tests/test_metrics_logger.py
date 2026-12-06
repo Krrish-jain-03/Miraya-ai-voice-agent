@@ -188,3 +188,15 @@ def test_the_silence_prompt_is_not_a_wait_for_the_caller(tmp_path):
     s.handlers["agent_state_changed"](st(new_state="speaking", created_at=30.2))
     fire(s, "assistant", "Are you still there?", {})
     assert "heard_after" not in json.loads(log.read_text())
+
+
+def test_fixed_tags_mark_every_row_so_an_ab_test_splits_by_field(tmp_path):
+    """D-049: each row says which STT path served the call."""
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log, tags={"stt_path": "inference"})
+    fire(s, "user", "a", {"transcription_delay": 0.4})
+    fire(s, "assistant", "b", {"e2e_latency": 1.0})
+    fire(s, "assistant", "c", {"e2e_latency": 2.0})
+    lines = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [r["stt_path"] for r in lines] == ["inference", "inference"]

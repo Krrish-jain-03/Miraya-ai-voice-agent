@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -31,12 +32,27 @@ logger = logging.getLogger("agent")
 load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
 
 server = AgentServer()
+STT_PATHS = ("plugin", "inference")
+
+
+def make_stt():
+    """D-049 A/B: the same Nova-3 model, reached directly (plugin, our Deepgram key) or through
+    LiveKit Inference (LiveKit's network, billed from LiveKit credits). Returns (stt, path)."""
+    path = os.environ.get("STT_PATH", "plugin").strip().lower()
+    if path not in STT_PATHS:
+        raise ValueError(f"STT_PATH must be one of {STT_PATHS}, not {path!r}")
+    if path == "inference":
+        stt = inference.STT("deepgram/nova-3", language="en", extra_kwargs={"numerals": True})
+    else:
+        stt = deepgram.STT(model="nova-3", language="en", numerals=True)  # digits, not words
+    return stt, path
 
 
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
     state = CallState(ready=asyncio.create_task(open_call()))  # DB connects while models load
     model = make_session_llm()  # Gemma on LiveKit Inference, then Groq (D-043)
+    stt, stt_path = make_stt()
 
     @model.on("llm_availability_changed")
     def _on_llm_switch(ev) -> None:  # a model name only: no call content
@@ -44,7 +60,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     session = AgentSession[CallState](
         userdata=state,
-        stt=deepgram.STT(model="nova-3", language="en", numerals=True),  # digits, not words
+        stt=stt,
         llm=model,
         tts=deepgram.TTS(model="aura-2-asteria-en"),
         vad=silero.VAD.load(),
@@ -66,7 +82,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # after a read timeout pays for the whole prompt again.
         conn_options=SessionConnectOptions(llm_conn_options=APIConnectOptions(max_retry=1)),
     )
-    attach_metrics_logger(session)
+    attach_metrics_logger(session, tags={"stt_path": stt_path})  # every row says which path
     attach_silence_guard(session)
 
     async def delete_room() -> None:  # a closed session must also disconnect the caller
