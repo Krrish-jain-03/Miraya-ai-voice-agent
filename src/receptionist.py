@@ -72,9 +72,9 @@ BASE_INSTRUCTIONS = (
     "If the caller corrects anything, call the prepare tool again with the corrected details; "
     "never restate details yourself. Only after a clear yes to the read-back call "
     "confirm_pending. If they say no or never mind, call discard_pending. "
-    "Say booked, cancelled or moved only after confirm_pending reports Confirmed; if it reports "
-    "a problem, tell the caller exactly that. After a confirmed booking or move, "
-    "say the booking code it gives, digit by digit. When the caller says they need nothing "
+    "When confirm_pending succeeds it speaks the result itself, so say nothing after it; if it "
+    "reports a problem, tell the caller exactly that. Never say booked, cancelled or moved "
+    "yourself. When the caller says they need nothing "
     "else, says goodbye or asks you to end the call, call end_call and write no words; never "
     "say goodbye yourself. "
     "OTHER QUESTIONS: answer from the clinic facts below and check_availability; after a "
@@ -632,13 +632,21 @@ class Receptionist(Agent):
                 "read back in full before asking for a yes."
             )
 
+        confirmed: list[str] = []  # the exact success words, if the database returned an id
+
         async def run(pool, clinic):
             out = await actions.execute(pool, clinic, pending)
             if out.done:
                 state.pending = None  # finished or impossible; an unknown outcome stays pending
+            if out.say:
+                confirmed.append(out.say)
             return out.text
 
-        return await guarded(ctx, run, filler="One moment while I do that.")
+        text = await guarded(ctx, run, filler="One moment while I do that.")
+        if confirmed:  # D-046: code says it, so the model cannot improvise ("Take your time")
+            ctx.session.say(f"{confirmed[0]} {ANYTHING_ELSE}", allow_interruptions=False)
+            raise StopResponse()
+        return text  # failures and unknown outcomes: the model explains, with the alternatives
 
     @function_tool
     async def end_call(self, ctx: RunContext[CallState]) -> None:

@@ -429,3 +429,13 @@ Template:
 - **Alternatives rejected:** `preemptive_tts` too (higher waste, a second change at once); the default 3 retries per turn (more discarded requests against the 100 requests per minute limit); leaving it off.
 - **Why:** It is the only lever that removes time instead of trimming a stage: the first-token wait (about 0.6 s) overlaps the end-of-turn wait (about 0.6 s).
 - **Measurable impact:** To measure on the next live call: `heard_after` and `e2e_latency` P50 against call 6 (2.41 s), and `llm_requests` and `llm_cancelled` per turn (cost of discarded drafts). Expected: -0.4 to -0.6 s.
+
+## D-046: The success sentence is spoken by code, not by the model
+
+- **Date:** 2026-12-06
+- **Phase:** 3 (booking tools), found in live call 7
+- **Evidence:** Call 7: `confirm_pending` returned "Confirmed ... M R C 6 4 2 4" and the row was written, but the model's next reply (one request, 13 output tokens) was "Take your time. Let me know when you are ready." The caller heard no confirmation and said "What?". The next turn read the same tool result correctly. The phrase is not in our code, so the model produced it.
+- **Decision:** On success `confirm_pending` speaks "The appointment is booked. Your booking code is M R C ... Is there anything else I can help you with?" from code (`Outcome.say`, `session.say`) and raises `StopResponse`, the same pattern as the read-back in `stage()`. Failures and unknown outcomes still go to the model, because they carry alternatives and wording that depends on the case. The eval harness counts the code-spoken sentence as the confirmation.
+- **Alternatives rejected:** a prompt rule ("always report the result"): a model that ignored a tool result once can do it again, and a longer prompt costs cache prefix. Retrying the LLM turn when its reply ignores the tool result: complexity, and a second wait.
+- **Why:** The confirmation is the one sentence that must always be correct and always be spoken (rule 3). The model adds no value there, and removing its request saves about one LLM first token (0.5 to 1.9 s) per confirmed write.
+- **Measurable impact:** 3 existing tests changed, all 109 receptionist and action tests pass. Verify in the next call: the confirm turn has `llm_requests` 1 (the confirm_pending call itself) and no second request, and the confirmation is heard right after "One moment while I do that."

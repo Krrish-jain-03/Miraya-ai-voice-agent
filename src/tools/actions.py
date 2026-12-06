@@ -80,6 +80,7 @@ class PendingAction:
 class Outcome:
     text: str  # what the model may say, written here and not by the model
     done: bool  # True: the action is finished (or impossible) and the pending slot is cleared
+    say: str = ""  # success only: the exact words for the caller, spoken by code (D-046)
 
 
 def spoken_phone(phone: str) -> str:
@@ -198,7 +199,10 @@ def _outcome(r: BookResult | CancelResult, p: PendingAction, clinic: Clinic) -> 
         done = {"book": "booked", "cancel": "cancelled", "reschedule": "moved"}[p.kind]
         code = getattr(r, "booking_code", None)
         tail = f" Booking code {spoken_code(code)}." if code else ""
-        return Outcome(f"Confirmed: the appointment is {done}.{tail}", True)
+        said = f"The appointment is {done}."
+        if code:
+            said += f" Your booking code is {spoken_code(code)}."
+        return Outcome(f"Confirmed: the appointment is {done}.{tail}", True, said)
     if r.status == "already_cancelled":
         return Outcome("That appointment was already cancelled earlier.", True)
     if r.status == "unavailable":

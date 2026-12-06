@@ -281,18 +281,20 @@ def test_the_booking_flow_is_spoken_by_code_then_confirmed(db):
             await prepare(agent, ctx, **BOOKING)
             wrote_early = await pool.fetchval("SELECT count(*) FROM appointments")
             pending = ctx.userdata.pending
-            confirmed = await call(agent, "confirm_pending", ctx)
-            return wrote_early, pending, confirmed, ctx
+            with pytest.raises(StopResponse):  # D-046: code speaks it
+                await call(agent, "confirm_pending", ctx)
+            return wrote_early, pending, ctx
         finally:
             await pool.close()
 
-    wrote_early, pending, confirmed, ctx = asyncio.run(go())
-    ((spoken, interruptible),) = ctx.session.said
+    wrote_early, pending, ctx = asyncio.run(go())
+    (spoken, interruptible), (confirmed, _) = ctx.session.said
     assert spoken == f"To confirm: {pending.readback}. Is that correct?"
     assert "phone number 9 8 7 6 5 4 3 2 1 0" in spoken  # digit by digit, from the stored value
     assert interruptible is False  # a required disclosure: it cannot be cut off half-way
     assert wrote_early == 0 and pending.delivered()
-    assert confirmed.startswith("Confirmed: the appointment is booked. Booking code M R C")
+    assert confirmed.startswith("The appointment is booked. Your booking code is M R C")
+    assert confirmed.endswith("Is there anything else I can help you with?")
     assert ctx.userdata.pending is None and ctx.interruptions_blocked
     assert ("One moment while I do that.", 0.4) in ctx.fillers
 
@@ -305,7 +307,8 @@ def test_a_correction_replaces_the_stored_number_and_the_new_number_is_what_is_s
         try:
             await prepare(agent, ctx, **BOOKING | {"day": DAYS[1], "phone": "9876500004"})
             await prepare(agent, ctx, **BOOKING | {"day": DAYS[1], "phone": "9876500001"})
-            await call(agent, "confirm_pending", ctx)
+            with pytest.raises(StopResponse):
+                await call(agent, "confirm_pending", ctx)
             row = await pool.fetchrow(
                 "SELECT p.phone FROM appointments a JOIN patients p ON p.id = a.patient_id"
                 " WHERE a.appointment_date = $1",
@@ -316,7 +319,7 @@ def test_a_correction_replaces_the_stored_number_and_the_new_number_is_what_is_s
             await pool.close()
 
     ctx, row = asyncio.run(go())
-    first, second = (text for text, _ in ctx.session.said)
+    first, second, _done = (text for text, _ in ctx.session.said)
     assert "9 8 7 6 5 0 0 0 0 4" in first and "9 8 7 6 5 0 0 0 0 4" not in second
     assert "phone number 9 8 7 6 5 0 0 0 0 1" in second  # what the caller heard last
     assert row["phone"] == "+919876500001"  # ...is exactly what was written
@@ -408,7 +411,9 @@ def test_an_unknown_outcome_keeps_the_action_and_a_retry_books_once(db):
             await prepare(agent, ctx, **BOOKING | {"day": DAYS[6]})
             first = await call(agent, "confirm_pending", ctx)
             kept = ctx.userdata.pending is not None
-            second = await call(agent, "confirm_pending", ctx)  # connection is back
+            with pytest.raises(StopResponse):  # connection is back: success is spoken by code
+                await call(agent, "confirm_pending", ctx)
+            second = ctx.session.said[-1][0]
             rows = await pool.fetchval(
                 "SELECT count(*) FROM appointments WHERE appointment_date = $1",
                 date.fromisoformat(DAYS[6]),
@@ -419,7 +424,7 @@ def test_an_unknown_outcome_keeps_the_action_and_a_retry_books_once(db):
 
     first, kept, second, rows = asyncio.run(go())
     assert "Do NOT say it is done" in first and "Confirmed" not in first and kept
-    assert second.startswith("Confirmed") and rows == 1
+    assert second.startswith("The appointment is booked") and rows == 1
 
 
 def test_an_interrupted_call_does_not_write(db):

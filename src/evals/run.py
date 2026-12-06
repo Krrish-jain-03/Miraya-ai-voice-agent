@@ -159,7 +159,10 @@ async def play(scenario: dict, pool, clinic, model: str, pacer: Pacer, counter: 
                 item, kind = ev.item, type(ev.item).__name__
                 if kind == "ChatMessage":
                     text_out = item.text_content or ""
-                    msgs += not text_out.startswith(("To confirm:", "One moment while I"))
+                    by_code = text_out.startswith(("To confirm:", "One moment while I"))
+                    if text_out.startswith(DONE_PREFIX):  # D-046: code speaks the success
+                        confirmed, by_code = True, True
+                    msgs += not by_code
                     transcript.append({"agent": text_out})
                 elif kind == "FunctionCall":
                     transcript.append({"tool": item.name})
@@ -174,6 +177,10 @@ async def play(scenario: dict, pool, clinic, model: str, pacer: Pacer, counter: 
         tokens = (sum(u.input_tokens for u in usage), sum(u.output_tokens for u in usage))
     return {"transcript": transcript, "turn_seconds": turn_seconds, "msgs": per_turn_msgs,
             "confirmed": confirmed, "tokens": tokens}  # fmt: skip
+
+
+DONE_PREFIX = ("The appointment is booked", "The appointment is cancelled",
+               "The appointment is moved")  # fmt: skip
 
 
 def _tokens(session) -> int:
