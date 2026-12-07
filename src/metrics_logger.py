@@ -80,7 +80,7 @@ def attach_metrics_logger(
     said = {"first_end": None, "segments": 0}
     # D-052: where a tool turn's time goes. Kept for the whole caller turn (not reset per reply),
     # so the read-back's row shows every stage: tool call written -> tools done -> first audio.
-    stages: dict[str, list[float]] = {"llm_end": [], "tools_end": []}
+    stages: dict[str, list[float]] = {"llm_end": [], "tools_end": [], "tool_s": []}
     path.parent.mkdir(parents=True, exist_ok=True)
 
     @session.on("user_state_changed")
@@ -88,8 +88,8 @@ def attach_metrics_logger(
         if ev.new_state == "speaking":
             heard.update(user_end=None, agent_start=None)  # a new user turn: forget the last one
             said["segments"] += 1
-            stages["llm_end"].clear()
-            stages["tools_end"].clear()
+            for marks in stages.values():
+                marks.clear()
         elif ev.old_state == "speaking" and ev.new_state == "listening":
             heard["user_end"] = ev.speech_timestamp or ev.created_at  # when the voice stopped
             if said["first_end"] is None:
@@ -107,6 +107,11 @@ def attach_metrics_logger(
     def _on_tools(ev) -> None:
         turn["tools"] += len(ev.function_calls)  # a count only: never names or arguments (PII)
         stages["tools_end"].append(ev.created_at)
+        # D-058: each tool's own run time, call written -> result made (outputs pair with calls by
+        # index). Tells a slow database apart from speech that the tool's reply had to wait behind
+        outs = getattr(ev, "function_call_outputs", None) or []
+        stages["tool_s"] += [round(o.created_at - c.created_at, 3)
+                             for c, o in zip(ev.function_calls, outs, strict=False)]
 
     def _on_llm_metrics(m) -> None:  # per-plugin event; only the session-level one is deprecated
         if isinstance(m, LLMMetrics):
@@ -138,6 +143,7 @@ def attach_metrics_logger(
                 **_since_first(said, heard),
                 "llm_done_after": _after(heard["user_end"], stages["llm_end"]),
                 "tools_done_after": _after(heard["user_end"], stages["tools_end"]),
+                "tool_s": list(stages["tool_s"]),
                 **{name: totals[f] - seen[f] for f, name in USAGE_FIELDS.items()},
                 "llm_requests": turn["requests"],
                 "llm_cancelled": turn["cancelled"],

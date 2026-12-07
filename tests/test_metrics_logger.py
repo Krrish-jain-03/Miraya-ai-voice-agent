@@ -65,7 +65,7 @@ def test_one_line_per_turn_numbers_only(tmp_path):
                         "tts_node_ttfb", "e2e_latency", "llm_input_tokens", "llm_output_tokens",
                         "llm_cached_tokens", "llm_reasoning_tokens", "llm_requests",
                         "llm_cancelled", "llm_models", "tool_calls", "reply_chars",
-                        "interrupted", "llm_done_after", "tools_done_after"}  # fmt: skip
+                        "interrupted", "llm_done_after", "tools_done_after", "tool_s"}  # fmt: skip
 
 
 def test_pending_cleared_between_turns(tmp_path):
@@ -275,3 +275,24 @@ def test_no_stdout_metrics_locally_unless_asked(tmp_path, monkeypatch, caplog):
     with caplog.at_level("INFO", logger="turn_metrics"):
         fire(s, "assistant", "hello", {"e2e_latency": 1.0})
     assert not [r for r in caplog.records if r.name == "turn_metrics"]
+
+
+def test_each_tools_own_run_time_is_kept_without_its_name_or_arguments(tmp_path):
+    """D-058, cloud call 1: about 6 s of silence after a sentence. A slow database, or a reply
+    queued behind speech? The tool's own run time tells them apart."""
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    st = SimpleNamespace
+    call = st(created_at=100.0, name="confirm_pending", arguments='{"phone": "9876543210"}')
+    out = st(created_at=111.8, output="Cancelled. Code MRC123")
+    s.handlers["function_tools_executed"](
+        st(function_calls=[call], function_call_outputs=[out], created_at=112.0))
+    fire(s, "assistant", "done", {})
+    raw = log.read_text()
+    assert json.loads(raw)["tool_s"] == [11.8]
+    assert "9876543210" not in raw and "confirm_pending" not in raw and "MRC" not in raw
+    s.handlers["user_state_changed"](st(old_state="listening", new_state="speaking",
+                                        speech_timestamp=None, created_at=120.0))
+    fire(s, "assistant", "next", {})
+    assert json.loads(log.read_text().splitlines()[-1])["tool_s"] == []  # a new caller turn

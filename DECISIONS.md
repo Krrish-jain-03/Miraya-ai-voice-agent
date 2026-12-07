@@ -549,3 +549,13 @@ Template:
 - **Alternatives rejected:** a prompt rule "send only the time" (the model can ignore it every time, and the prompt is at 2997 of 3000 characters); list the options with numbers and take "1"/"2" (a second format for the model to learn, and it breaks the read-back wording).
 - **Why:** A tool should accept its own output as input. And a parser that guesses wrong silently is worse than one that asks.
 - **Measurable impact:** 4 new time cases and one copied-line cancel test. Cloud call 1 lost 4 tool calls (about 40 s) to (a).
+
+## D-058: Log each tool's own run time (`tool_s`)
+
+- **Date:** 2026-12-07
+- **Phase:** 4 (latency), from the first cloud call
+- **Evidence:** Cloud call 1: the success line after a cancel came about 6 s after the model's sentence ended (`tools_done_after` 12.9 s). That field cannot tell a slow database apart from a tool that finished early but whose reply waited behind speech. The "One moment" filler played on the booking (a 27-character row) but not on the cancel, where the model spoke first.
+- **Decision:** For every tool, `tool_s` = result made - call written, from the SDK's own timestamps on `FunctionCall` and `FunctionCallOutput` (paired by index). Numbers only: never the tool's name, arguments or output.
+- **Alternatives rejected:** a timer inside `guarded()` (DB tools only, and the logger would have to reach into call state); logging tool names too (names plus timing reveal what the caller did; the order of rows is enough to tell steps apart).
+- **Why:** Measure before fixing: a connection-pool fix and a filler fix are different changes.
+- **Measurable impact:** 1 new test (value, reset per caller turn, no name, argument or output leaks). Read on the next cloud call: `tool_s` above about 1 s means the database; low `tool_s` with high `tools_done_after` means queueing behind speech.
