@@ -569,3 +569,13 @@ Template:
 - **Alternatives rejected:** keep 0.4 and interrupt the filler when the result arrives (cuts "One mom-" mid-word); no filler at all (CLAUDE.md rule 4, and a 2 s silence after "yes" sounds like a dropped call); 1.5 s (a write's 1.35 s would then be silent for about 1.7 s after the model's call).
 - **Why:** The answer always waits for the whole filler, so the filler's cost is its length whenever it fires. At 1.0 s lookups (about 0.5 s) skip it entirely, and writes still get a short one.
 - **Measurable impact:** Expected: read-backs about 3.5 s -> about 1.5 to 2 s; write successes about 1 s sooner. To verify on the next cloud call, with `tool_s` live. Next lever: the write itself (about 1.35 s, several round trips to Neon in Singapore).
+
+## D-060: Statement cache on for the call's pool
+
+- **Date:** 2026-12-07
+- **Phase:** 4 (latency)
+- **Evidence:** Cloud call 3: a booking write `tool_s` 1.30 s. Measured from the PC on the same Neon pooler: simple query 68 ms (1 round trip); a query with parameters 134 ms with `statement_cache_size=0` (2: prepare, then execute) and **72 ms with the cache on** (0 errors over 30 transactions on 3 connections sharing pooler backends).
+- **Decision:** The call's pool (`open_call`) uses asyncpg's default statement cache. `migrate.connect` and the eval harness keep it off: they switch `search_path` between schemas, and they are not on the caller's path.
+- **Alternatives rejected:** keep the cache off (the original choice, a precaution against old PgBouncer; Neon's pooler supports protocol-level prepared statements); connect to Neon directly, bypassing the pooler (also enables the cache, but loses the pooler's protection against connection limits when several calls run).
+- **Why:** It halves every parameterised query in the app with a one-line change. The first use of a statement on each connection still prepares it.
+- **Measurable impact:** Expected: a booking write about 1.3 s -> about 0.8 s, under the 1.0 s filler threshold, so no filler and the success line about 1.5 s sooner. Lookups about 0.45 -> about 0.3 s. 1 new test (cached statements across pooled connections). Next lever: the booking transaction as one statement (BEGIN, SAVEPOINT, RELEASE, COMMIT and the upsert removed: about 5 round trips more).

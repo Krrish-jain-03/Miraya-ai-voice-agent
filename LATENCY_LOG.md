@@ -201,3 +201,11 @@ agent runs next to the database.
 - Call 2, stage by stage, every lookup or write: model done -> filler starts about 0.7 s later -> tool done 0.25 to 0.65 s after the filler started -> answer heard only after the filler ends. Read-backs heard at 3.5 and 3.6 s, with the lookup done at 1.2 and 1.3 s; successes at 5.7 and 4.0 s, with the write done at 4.3 and 2.7 s. The filler cost about 2 s per lookup and 1 s per write (D-059).
 - Writes (`confirm_pending`): about 1.35 s from the model's call to the result, both times. Lookups: about 0.5 s.
 - `tool_s` (D-058) was not live: the deploy predates it.
+
+### Cloud call 3, 2026-12-07 15:19 (D-058 `tool_s` and D-059 filler change live)
+
+- Plain turns: heard_after 0.92 to 2.35 s (P50 about 1.5 s).
+- Read-back (prepare_booking, `tool_s` 0.46): heard 2.75 s with no filler (call 2: 3.5 s with the filler).
+- Write (confirm_pending): `tool_s` **1.30 s**, just over the 1.0 s threshold, so "Just a moment." played and the success line was heard at 4.16 s.
+- Non-database tools: `tool_s` 0.003 to 0.004 s. Lookups 0.24 to 0.46 s.
+- Why the write is slow (measured from the PC against the same Neon pooler): one round trip about 68 ms, but every query with parameters cost 2 (134 ms) because the statement cache was off, a transaction adds BEGIN and COMMIT (269 ms for one query), and returning a connection to the pool costs 1 more. A booking is about 17 round trips: about 1.3 s, as measured (D-060).

@@ -245,8 +245,9 @@ async def open_call() -> tuple[asyncpg.Pool, Clinic]:
     """One pool per call, on this call's own event loop (asyncpg pools are loop-bound)."""
     pool = await asyncpg.create_pool(
         clean_url(os.environ["DATABASE_URL"]),
-        min_size=3, max_size=4, statement_cache_size=0,  # PgBouncer mode; 3 warm: D-040
-    )  # fmt: skip
+        min_size=3, max_size=4,  # 3 warm: D-040
+    )  # fmt: skip  # statement cache ON (D-060): Neon's PgBouncer keeps prepared statements, so a
+    # query with parameters is 1 round trip, not 2 (measured 72 ms against 134 ms)
     return pool, await load_clinic(pool)
 
 

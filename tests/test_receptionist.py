@@ -214,6 +214,33 @@ def test_open_call_gives_a_working_pool_and_the_real_clinic():
     assert one == 1 and clinic.name == "Miraya Clinic"
 
 
+def test_cached_statements_survive_the_pooler_across_connections():
+    """D-060: the statement cache is on. Through PgBouncer, connections share server backends; a
+    pooler without prepared-statement support fails here with 'prepared statement does not
+    exist', not in a live booking."""
+    load_dotenv()
+    url = os.environ.get("DATABASE_URL", "")
+    if not url or "user:password@host" in url:
+        pytest.skip("DATABASE_URL not configured")
+
+    async def go():
+        pool, _ = await open_call()
+        try:
+            async def one(i):
+                async with pool.acquire() as conn:
+                    async with conn.transaction():
+                        return await conn.fetchval("SELECT $1::int + count(*) FROM doctors", i)
+
+            first = await asyncio.gather(*(one(i) for i in range(8)))
+            again = await asyncio.gather(*(one(i) for i in range(8)))  # cached by now
+            return first, again
+        finally:
+            await pool.close()
+
+    first, again = asyncio.run(go())
+    assert first == again and len(set(first)) == 8
+
+
 def test_agent_module_imports_and_exposes_the_entrypoint():
     import agent
 
