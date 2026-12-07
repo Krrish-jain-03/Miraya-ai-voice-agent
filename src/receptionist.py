@@ -43,7 +43,10 @@ from tools.lookup import (
 
 logger = logging.getLogger("receptionist")
 
-FILLER_DELAY_S = 0.4  # speak a filler only if a database step is still running after this long
+# D-059: a filler only for a step still running after this long, and short. Cloud call 2: at 0.4 s
+# it fired on lookups that finished 0.25 s later, and the answer then waited ~2 s for it to end.
+FILLER_DELAY_S = 1.0
+FILLER_CHECK, FILLER_WRITE = "One moment.", "Just a moment."
 BASE_INSTRUCTIONS = (
     "You are a friendly receptionist for a medical clinic, on a phone call. Say one or two short "
     "sentences per turn in plain spoken English: no lists, markdown or emojis. Ask only for what "
@@ -281,7 +284,7 @@ def today_in(clinic: Clinic) -> date:
     return datetime.now(UTC).astimezone(ZoneInfo(clinic.timezone)).date()
 
 
-async def guarded(ctx: RunContext[CallState], fn, filler: str = "One moment while I check."):
+async def guarded(ctx: RunContext[CallState], fn, filler: str = FILLER_CHECK):
     """Run fn(pool, clinic) with a spoken filler if it is slow; failures become ToolErrors."""
     try:
         pool, clinic = await ctx.userdata.ready
@@ -436,7 +439,7 @@ async def stage(ctx: RunContext[CallState], make) -> None:
     ctx.userdata.pending = None  # a new request replaces the old one, even if this one fails
 
     pending = await guarded(ctx, make)
-    # Spoken only after the filler context has closed, so a late "One moment while I check"
+    # Spoken only after the filler context has closed, so a late filler
     # can never play AFTER the question "Is that correct?".
     ctx.userdata.pending = pending
     words = f"To confirm: {pending.readback}. Is that correct?"
@@ -662,7 +665,7 @@ class Receptionist(Agent):
                 confirmed.append(out.say)
             return out.text
 
-        text = await guarded(ctx, run, filler="One moment while I do that.")
+        text = await guarded(ctx, run, filler=FILLER_WRITE)
         if confirmed:  # D-046: code says it, so the model cannot improvise ("Take your time")
             ctx.session.say(f"{confirmed[0]} {ANYTHING_ELSE}", allow_interruptions=False)
             raise StopResponse()

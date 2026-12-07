@@ -21,6 +21,9 @@ from livekit.agents import Agent, StopResponse, ToolError, llm
 
 from receptionist import (
     BASE_INSTRUCTIONS,
+    FILLER_CHECK,
+    FILLER_DELAY_S,
+    FILLER_WRITE,
     CallState,
     DraftCutter,
     Receptionist,
@@ -164,7 +167,7 @@ def test_guarded_passes_results_through_and_arms_a_filler():
         return f"{pool}-{clinic}"
 
     result, ctx = run_guarded(fn)
-    assert result == "pool-clinic" and ctx.fillers == [("One moment while I check.", 0.4)]
+    assert result == "pool-clinic" and ctx.fillers == [(FILLER_CHECK, FILLER_DELAY_S)]
 
 
 def test_guarded_turns_bad_input_into_a_tool_error_with_our_message():
@@ -298,7 +301,7 @@ def test_the_booking_flow_is_spoken_by_code_then_confirmed(db):
     assert confirmed.startswith("The appointment is booked. Your booking code is M R C")
     assert confirmed.endswith("Is there anything else I can help you with?")
     assert ctx.userdata.pending is None and ctx.interruptions_blocked
-    assert ("One moment while I do that.", 0.4) in ctx.fillers
+    assert (FILLER_WRITE, FILLER_DELAY_S) in ctx.fillers
 
 
 def test_a_correction_replaces_the_stored_number_and_the_new_number_is_what_is_spoken(db):
@@ -839,3 +842,10 @@ def test_the_answer_to_skin_or_scalp_settles_the_specialty(db, turns, expected):
             await pool.close()
 
     assert asyncio.run(go()).startswith(expected)
+
+
+def test_fillers_are_short_and_only_for_steps_that_are_really_slow():
+    """D-059, cloud call 2: a 25-character filler at 0.4 s made each lookup's answer wait ~2 s for
+    the filler to finish. The answer always waits for the whole filler, so it must stay short."""
+    assert FILLER_DELAY_S >= 1.0
+    assert all(len(f) <= 15 for f in (FILLER_CHECK, FILLER_WRITE))

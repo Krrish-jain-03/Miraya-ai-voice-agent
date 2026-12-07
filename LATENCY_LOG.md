@@ -185,3 +185,19 @@ agent runs next to the database.
 - This reverses the D-049 A/B (inference 0.30 against plugin 0.49 at 17:5x). One call per path cannot separate the path from the moment: stalls of 2 to 5 s hit whichever path ran at the time, and the direct Deepgram TTS stalled once for 11.4 s (the last reply, heard 12.5 s after the caller stopped).
 - Stalls on both providers' paths within minutes point at the shared part: the local network between this PC and every service.
 - After the LLM finishes the text, the caller hears it 0.55 to 0.75 s later (P50 0.69 s), in both calls: TTS first byte about 0.35 s plus about 0.3 s to playout.
+
+### Cloud calls 1 and 2, 2026-12-07 14:19 and 14:54 (agent on LiveKit Cloud, ap-south; TTS plugin, STT inference)
+
+| stage | cloud call 1: P50 / P95 / max | cloud call 2: P50 / P95 / max |
+|---|---|---|
+| transcription_delay | 0.18 / 0.51 / 1.71 | 0.25 / 1.37 / 1.72 |
+| end_of_turn_delay | 0.58 / 0.58 / 1.72 | 0.58 / 1.37 / 1.73 |
+| llm_node_ttft | 0.80 / 1.68 / 1.73 | 0.56 / 0.92 / 1.17 |
+| tts_node_ttfb | 0.34 / 0.55 / 0.57 | 0.31 / 0.79 / 1.04 |
+| heard_after, plain turns | 1.48 / 1.55 / 2.81 | **1.11** / 1.11 / 1.47 |
+| heard_after, tool turns (first sound) | 1.78 / 2.59 / 2.72 | 2.50 / 2.88 / 3.69 |
+
+- The PC's 2 to 12 s stalls are gone: worst plain turn 2.8 s (PC: 9.0 s). Plain-turn P50 against the last 60 PC turns: 1.11 to 1.48 s against 2.00 s.
+- Call 2, stage by stage, every lookup or write: model done -> filler starts about 0.7 s later -> tool done 0.25 to 0.65 s after the filler started -> answer heard only after the filler ends. Read-backs heard at 3.5 and 3.6 s, with the lookup done at 1.2 and 1.3 s; successes at 5.7 and 4.0 s, with the write done at 4.3 and 2.7 s. The filler cost about 2 s per lookup and 1 s per write (D-059).
+- Writes (`confirm_pending`): about 1.35 s from the model's call to the result, both times. Lookups: about 0.5 s.
+- `tool_s` (D-058) was not live: the deploy predates it.

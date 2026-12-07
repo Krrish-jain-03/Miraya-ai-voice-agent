@@ -559,3 +559,13 @@ Template:
 - **Alternatives rejected:** a timer inside `guarded()` (DB tools only, and the logger would have to reach into call state); logging tool names too (names plus timing reveal what the caller did; the order of rows is enough to tell steps apart).
 - **Why:** Measure before fixing: a connection-pool fix and a filler fix are different changes.
 - **Measurable impact:** 1 new test (value, reset per caller turn, no name, argument or output leaks). Read on the next cloud call: `tool_s` above about 1 s means the database; low `tool_s` with high `tools_done_after` means queueing behind speech.
+
+## D-059: Fillers only after 1.0 s, and short
+
+- **Date:** 2026-12-07
+- **Phase:** 4 (latency)
+- **Evidence:** Cloud call 2 (`LATENCY_LOG.md`). With `delay=0.4` the filler started about 0.7 s after the model's call (0.4 s idle plus TTS). Lookups finished about 0.5 s after the call, so 0.25 s into "One moment while I check." The read-back then waited about 2 s for the filler to end: heard at 3.5 s instead of about 1.5 s. Writes take about 1.35 s and lost about 1 s the same way.
+- **Decision:** `FILLER_DELAY_S` 0.4 -> 1.0. Phrases shortened to "One moment." (lookups) and "Just a moment." (writes), constants `FILLER_CHECK` / `FILLER_WRITE`; the eval harness recognises them by the same constants. A test keeps both under 15 characters and the delay at 1.0 s or more.
+- **Alternatives rejected:** keep 0.4 and interrupt the filler when the result arrives (cuts "One mom-" mid-word); no filler at all (CLAUDE.md rule 4, and a 2 s silence after "yes" sounds like a dropped call); 1.5 s (a write's 1.35 s would then be silent for about 1.7 s after the model's call).
+- **Why:** The answer always waits for the whole filler, so the filler's cost is its length whenever it fires. At 1.0 s lookups (about 0.5 s) skip it entirely, and writes still get a short one.
+- **Measurable impact:** Expected: read-backs about 3.5 s -> about 1.5 to 2 s; write successes about 1 s sooner. To verify on the next cloud call, with `tool_s` live. Next lever: the write itself (about 1.35 s, several round trips to Neon in Singapore).

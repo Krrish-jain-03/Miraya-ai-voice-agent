@@ -29,6 +29,8 @@ from db.seed import SEED_FILE, load_seed  # noqa: E402
 from evals.pool import SchemaPool  # noqa: E402
 from receptionist import (  # noqa: E402
     BASE_INSTRUCTIONS,
+    FILLER_CHECK,
+    FILLER_WRITE,
     CallState,
     Receptionist,
     make_llm,
@@ -159,7 +161,7 @@ async def play(scenario: dict, pool, clinic, model: str, pacer: Pacer, counter: 
                 item, kind = ev.item, type(ev.item).__name__
                 if kind == "ChatMessage":
                     text_out = item.text_content or ""
-                    by_code = text_out.startswith(("To confirm:", "One moment while I"))
+                    by_code = text_out.startswith(("To confirm:", FILLER_CHECK, FILLER_WRITE))
                     if text_out.startswith(DONE_PREFIX):  # D-046: code speaks the success
                         confirmed, by_code = True, True
                     msgs += not by_code
