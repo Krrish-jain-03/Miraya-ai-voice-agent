@@ -284,9 +284,14 @@ def test_when_several_match_the_callers_choice_picks_one_instead_of_looping(db):
         )
         with pytest.raises(ValueError, match="No booked appointment matches"):
             await prepare_cancel(p, clinic, None, ASHA, MON, "hair")  # no such appointment
-        return by_time, by_doctor, move
+        # D-057: the model copies a whole line of the tool's own list back as its choice
+        copied = await prepare_cancel(
+            p, clinic, None, ASHA, MON, "Dental with Dr. Priya Joshi at 12:00 PM"
+        )
+        return by_time, by_doctor, move, copied
 
-    by_time, by_doctor, move = run(db, fn)
+    by_time, by_doctor, move, copied = run(db, fn)
+    assert "at 12:00 PM" in copied.readback
     assert "at 12:00 PM" in by_time.readback and "at 11:00 AM" in by_doctor.readback
     assert "from Monday 6 January at 12:00 PM" in move.readback
 

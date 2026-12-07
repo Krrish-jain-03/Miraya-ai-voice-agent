@@ -24,3 +24,8 @@ def test_pulling_the_same_logs_twice_never_double_counts(tmp_path):
     assert append_new(rows_in(LOGS), out) == 1
     assert append_new(rows_in(LOGS), out) == 0
     assert [json.loads(x) for x in out.read_text().splitlines()] == [ROW]
+
+
+def test_rows_inside_cloud_json_log_records_are_found():
+    record = json.dumps({"message": f"turn_metrics {json.dumps(ROW)}", "level": "INFO"})
+    assert rows_in([record, '{"message": "starting worker"}', "[1, 2]"]) == [ROW]

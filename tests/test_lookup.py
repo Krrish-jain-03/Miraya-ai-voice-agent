@@ -226,7 +226,9 @@ def test_working_hours_are_put_in_words():
      ("quarter past ten", time(10, 15)), ("quarter to two in the afternoon", time(13, 45)),
      ("quarter to one", time(12, 45)), ("noon", time(12)), ("eleven thirty", time(11, 30)),
      ("five forty five pm", time(17, 45)), ("twelve thirty in the afternoon", time(12, 30)),
-     ("two o'clock", time(14)), ("around 4 in the evening", time(16)), ("11 30", time(11, 30))],
+     ("two o'clock", time(14)), ("around 4 in the evening", time(16)), ("11 30", time(11, 30)),
+     ("1 30 in the noon", time(13, 30)), ("1:30 noon", time(13, 30)),  # D-057: was 12:00
+     ("twelve noon", time(12)), ("at midday", time(12))],
 )  # fmt: skip
 def test_spoken_times_are_understood_without_asking_for_a_format(said, expected):
     """Live call 2026-12-06: "eleven in the morning" made the agent ask the caller to say 11 AM."""

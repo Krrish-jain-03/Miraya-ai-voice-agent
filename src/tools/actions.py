@@ -143,6 +143,10 @@ async def prepare_booking(
     return PendingAction("book", readback, phone, doc.id, day, start, name)
 
 
+WHICH_TIME = re.compile(r"\d{1,2}(?::\d{2})?\s*(?:[ap]\.?\s?m\b\.?)?", re.I)
+WHICH_FILLER = {"dr", "doctor", "with", "at", "the", "one", "appointment"}
+
+
 async def _owned(db, clinic, phone, code, day=None, which=None):
     """The caller's own booked appointment, found by phone plus booking code and/or day (D-042:
     no separate lookup step). One message fits wrong code AND wrong phone; two matches are listed
@@ -155,11 +159,12 @@ async def _owned(db, clinic, phone, code, day=None, which=None):
         found = []
     if not found:
         raise ValueError("No booked appointment matches those details and phone number.")
-    if len(found) > 1 and which:  # the caller chose: a time ("5 pm"), or a doctor / specialty word
-        if re.search(r"\d", which):
-            found = [a for a in found if a.start == parse_time(which, clinic)]
-        else:
-            words = [w for w in re.findall(r"[a-z]+", which.lower()) if w not in ("dr", "doctor")]
+    if len(found) > 1 and which:  # a time ("5 pm"), a doctor / specialty word, or both (D-057:
+        if said := WHICH_TIME.search(which):  # the model copied a whole listed line back)
+            found = [a for a in found if a.start == parse_time(said[0], clinic)]
+        words = [w for w in re.findall(r"[a-z]+", WHICH_TIME.sub(" ", which.lower()))
+                 if w not in WHICH_FILLER]
+        if len(found) > 1 and words:
             found = [a for a in found
                      if any(w in f"{a.doctor} {a.specialty}".lower() for w in words)]
     if len(found) > 1:

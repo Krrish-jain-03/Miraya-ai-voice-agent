@@ -539,3 +539,13 @@ Template:
 - **Alternatives rejected:** keep measuring from the PC (stalls dominate the tail and every A/B); a self-hosted VM (a second platform to run, and LiveKit Cloud is free on the Build plan for 1,000 session minutes); shipping metrics to a database table (more code, and the session data would then live in two places).
 - **Why:** The agent next to LiveKit, Inference and Deepgram keeps only the caller's own audio on the home network, over WebRTC, which is built for it. Every later A/B becomes repeatable, and the README benchmarks credible.
 - **Measurable impact:** 3 new tests (stdout metrics carry no caller words; none unless asked; VAD prewarmed). `download-files` verified locally. Not yet built (no Docker on this PC; LiveKit Cloud builds it). Upload waits for the owner: it sends the code and the API keys to LiveKit Cloud.
+
+## D-057: Parse the caller's choice and "noon" leniently
+
+- **Date:** 2026-12-07
+- **Phase:** 3 (booking tools), from the first cloud call
+- **Evidence:** Cloud call 1. (a) Three bookings on one day; `prepare_cancel` listed them, the model sent a whole listed line back as `which` ("Skin with Dr. Ananya Singh at 1:30 PM"), and because it held a digit the whole string went to the time parser: "I could not understand that time" three times in a row. (b) "1 30 in the noon" parsed as 12:00: "noon" replaced the numbers said before it, a wrong time with no error.
+- **Decision:** (a) `which` is searched for a time (`WHICH_TIME`) and that narrows the list; if more than one still match, the remaining words (minus filler such as "with", "at", "Dr") narrow by doctor or specialty. (b) "noon"/"midday" mean 12:00 only when no number came before them; after a number they mean PM, like "afternoon".
+- **Alternatives rejected:** a prompt rule "send only the time" (the model can ignore it every time, and the prompt is at 2997 of 3000 characters); list the options with numbers and take "1"/"2" (a second format for the model to learn, and it breaks the read-back wording).
+- **Why:** A tool should accept its own output as input. And a parser that guesses wrong silently is worse than one that asks.
+- **Measurable impact:** 4 new time cases and one copied-line cancel test. Cloud call 1 lost 4 tool calls (about 40 s) to (a).

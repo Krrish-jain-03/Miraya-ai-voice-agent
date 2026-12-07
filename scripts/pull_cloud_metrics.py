@@ -21,6 +21,10 @@ def rows_in(lines) -> list[dict]:
     """Every metrics row found in log lines, in order. Lines without a valid row are skipped."""
     found = []
     for line in lines:
+        try:  # LiveKit Cloud logs each record as JSON: the row is escaped inside "message"
+            line = json.loads(line).get("message", "")
+        except (json.JSONDecodeError, AttributeError):
+            pass  # a plain-text log line: search it as it is
         at = line.find(MARKER + "{")
         if at < 0:
             continue

@@ -101,8 +101,8 @@ def spoken_time(text: str) -> str:
     nums, part, offset = [], "", None  # offset: minutes for half/quarter past, -15 for quarter to
     words = re.findall(r"\d{1,2}:\d{2}|\d+|[a-z]+", t)
     for i, w in enumerate(words):
-        if w in ("noon", "midday"):
-            nums = [12]
+        if w in ("noon", "midday") and not nums:  # after a number it only means PM (D-057):
+            nums = [12]  # "1 30 in the noon" was read as 12:00
         if w in DAY_PARTS:
             part = DAY_PARTS[w]
         elif ":" in w:
