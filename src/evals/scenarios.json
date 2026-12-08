@@ -1208,5 +1208,26 @@
       "rows": []
     },
     "affirm": false
+  },
+  {
+    "id": "book_unlisted_condition_model_reading",
+    "category": "booking",
+    "turns": [
+      "I have fine lines on my face. I'd like to see someone on {WD2} at 6 pm. Test Patient, 9 8 7 6 5 0 0 0 4 8.",
+      "Yes, a skin consultation.",
+      "Yes."
+    ],
+    "expect": {
+      "rows": [
+        {
+          "status": "booked",
+          "doctor": "Dr. Ananya Singh",
+          "day": "{WD2}",
+          "time": "18:00",
+          "phone": "9876500048",
+          "specialty": "Skin"
+        }
+      ]
+    }
   }
 ]

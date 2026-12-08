@@ -871,6 +871,31 @@ def test_the_answer_to_skin_or_scalp_settles_the_specialty(db, turns, expected):
     assert asyncio.run(go()).startswith(expected)
 
 
+@pytest.mark.parametrize(
+    ("said", "likely", "expected"),
+    [("I have fine lines on my face", "skin", "The clinic's list does not name this, but it may "
+      "be Skin. Ask the caller"),  # the list missed: the model's reading, to be confirmed
+     ("I have fine lines on my face", "Cardiology", "None of this clinic's specialties"),
+     ("I have fine lines on my face", None, "None of this clinic's specialties"),
+     ("I have a toothache", "Skin", "This is Dental."),  # the list always beats the model
+     ("I have itchiness", "Skin", "That could be Hair or Skin.")],  # a real tie: still ask
+)  # fmt: skip
+def test_the_models_reading_counts_only_when_the_list_misses(db, said, likely, expected):
+    """D-063: "baldness in my hair" matched no tag (call 2026-12-08). The model's reading of the
+    caller is a fallback, checked against this clinic's specialties and confirmed with them."""
+    session = StubSession()
+    session.history.items = [SimpleNamespace(type="message", role="user", text_content=said)]
+
+    async def go():
+        agent, ctx, pool = await scenario(db, session=session)
+        try:
+            return await call(agent, "find_doctor_for", ctx, condition=said, likely=likely)
+        finally:
+            await pool.close()
+
+    assert asyncio.run(go()).startswith(expected)
+
+
 def test_fillers_are_short_and_only_for_steps_that_are_really_slow():
     """D-059, cloud call 2: a 25-character filler at 0.4 s made each lookup's answer wait ~2 s for
     the filler to finish. The answer always waits for the whole filler, so it must stay short."""

@@ -119,6 +119,19 @@ def _stems(text: str) -> str:
     return " " + " ".join(out) + " "
 
 
+def _tie_words(clinic: Clinic, specialty: str, shared: set[str]) -> set[str]:
+    """Words that can settle a tie for this specialty (D-063): its name, its one-word tags, and
+    the words its tags pair with the shared one ("itchy SCALP", "HEAD itching"). Filler inside
+    other tags ("athlete's" -> "s", "split ends" -> "end") never settles a tie."""
+    words = set(_stems(specialty).split())
+    for d in clinic.doctors_in(specialty):
+        for tag in d.conditions:
+            stems = _stems(tag).split()
+            if len(stems) == 1 or shared & set(stems):
+                words.update(stems)
+    return words
+
+
 def route_condition(clinic: Clinic, said: str) -> tuple[str | None, list[str]]:
     """Which specialty treats what the caller described? Deterministic: the specialty whose
     condition tags match the most words wins; a tie, or no match, returns (None, specialties
@@ -126,17 +139,19 @@ def route_condition(clinic: Clinic, said: str) -> tuple[str | None, list[str]]:
     (D-053): "itchiness" finds the tag "itch", but "pain" alone never finds "tooth pain"."""
     text = _stems(said)
     score: dict[str, int] = {}
+    hit: dict[str, set[str]] = {}  # the stemmed words of every tag that matched, per specialty
     for d in clinic.doctors.values():
         for tag in d.conditions:
             if _stems(tag) in text:
                 score[d.specialty] = max(score.get(d.specialty, 0), len(tag))
+                hit.setdefault(d.specialty, set()).update(_stems(tag).split())
     if not score:
         return None, []
     best = max(score.values())
     winners = [s for s, v in score.items() if v == best]
     if len(winners) > 1:  # a tie the caller settled: "itching on my SKIN", "on my SCALP"
-        tags = {s: [s, *(t for d in clinic.doctors_in(s) for t in d.conditions)] for s in winners}
-        vocab = {s: set(_stems(" ".join(tags[s])).split()) for s in winners}
+        shared = set.intersection(*(hit[s] for s in winners))  # "itch"
+        vocab = {s: _tie_words(clinic, s, shared) for s in winners}
         said = set(text.split())
         own = [s for s in winners  # a word the caller said that only this specialty's data uses
                if said & (vocab[s] - set().union(*(vocab[o] for o in winners if o != s)))]

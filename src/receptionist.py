@@ -60,8 +60,8 @@ BASE_INSTRUCTIONS = (
     "availability: use check_availability, and pass at_time when the caller named a time (its "
     "listed times are only samples, never the full list). "
     "BOOKING: every booking is a consultation with one specialty. If the caller describes a "
-    "condition or asks who treats one, call find_doctor_for with it: it names the specialty, "
-    "never guess one. A "
+    "condition or asks who treats one, call find_doctor_for with it and your likely specialty: "
+    "it decides. A "
     "procedure is never booked: offer that specialty's consultation instead. As soon as you "
     "know the specialty and the day, call check_availability before asking anything else, then "
     "say why a time is not available and offer the options it gives. Then collect the time, "
@@ -504,9 +504,11 @@ class Receptionist(Agent):
         return Agent.default.tts_node(self, cleaned(), model_settings)
 
     @function_tool
-    async def find_doctor_for(self, ctx: RunContext[CallState], condition: str) -> str:
+    async def find_doctor_for(
+        self, ctx: RunContext[CallState], condition: str, likely: str | None = None
+    ) -> str:
         """Which specialty treats what the caller described (toothache, acne, hair fall...).
-        condition: their words. Always use this to choose a specialty; never guess one."""
+        condition: their words. likely: the clinic specialty you think fits. This decides."""
         try:
             _, clinic = await ctx.userdata.ready
         except Exception:
@@ -524,6 +526,15 @@ class Receptionist(Agent):
         if matched:
             return (f"That could be {' or '.join(matched)}. Ask the caller which one; their "
                     "answer is the specialty to book, so do not call this tool again for it.")
+        # D-063: the list missed ("fine lines"). The model's reading counts only if it names a
+        # specialty this clinic has, and only after the caller agrees: a wrong guess costs a turn.
+        guess = next((s for s in clinic.specialties
+                      if likely and s.lower() == likely.strip().lower()), None)  # fmt: skip
+        if guess:
+            logger.info("specialty from the model, not the list: %s", guess)  # never their words
+            return (f"The clinic's list does not name this, but it may be {guess}. Ask the caller "
+                    f"whether a {guess} consultation is what they want, and book it only after a "
+                    "yes. Do not call this tool again for it.")
         return (f"None of this clinic's specialties lists that. This clinic offers only "
                 f"{', '.join(clinic.specialties)} consultations: say so plainly and ask whether "
                 "the problem fits one of them. Do not guess or refer them to the front desk.")

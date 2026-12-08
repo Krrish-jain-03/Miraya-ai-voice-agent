@@ -316,3 +316,20 @@ def test_a_callers_own_words_route_to_the_right_specialty(clinic, said, specialt
 @pytest.mark.parametrize("said", ITCH_ONLY)
 def test_filler_words_never_settle_a_skin_or_scalp_itch(clinic, said):
     assert route_condition(clinic, said) == (None, ["Hair", "Skin"])
+
+
+# D-063: a tie is settled only by a word that names a problem on its own: a one-word tag, the
+# specialty, or a word paired with the shared one ("itchy head"). These stay settled.
+@pytest.mark.parametrize(
+    ("said", "specialty"),
+    [
+        ("my head is itching", "Hair"),
+        ("itching all over my body", "Skin"),
+        ("itching on my skin", "Skin"),
+        ("my scalp is itching a lot", "Hair"),
+        ("itching on my scalp and dandruff", "Hair"),
+        ("itching and a rash", "Skin"),
+    ],
+)
+def test_a_word_that_names_the_problem_still_settles_an_itch(clinic, said, specialty):
+    assert route_condition(clinic, said)[0] == specialty
