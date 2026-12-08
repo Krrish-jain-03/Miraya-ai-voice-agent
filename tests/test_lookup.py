@@ -163,6 +163,17 @@ def test_a_specialty_is_found_from_loose_words(db):
         ("I want to book a root canal on tuesday", "Dental"), ("I need PRP", "Hair"),
         ("a chemical peel", "Skin"), ("laser for my pigmentation", "Skin"),
         ("my knee hurts", None), ("", None),
+        # D-061, live call 2026-12-08: "baldness in my hair" matched nothing, so the agent
+        # asked which consultation. Everyday words and the body part now route.
+        ("i am feeling baldness in my hair", "Hair"), ("I am going bald", "Hair"),
+        ("my hairline is receding", "Hair"), ("my hair is turning grey early", "Hair"),
+        ("something wrong with my hair", "Hair"), ("my kid has lice", "Hair"),
+        ("my teeth hurt when I drink cold water", "Dental"), ("my tooth is shaking", "Dental"),
+        ("bad breath", "Dental"), ("I need a filling", "Dental"), ("daant dard", "Dental"),
+        ("dark spots on my face", "Skin"), ("my skin is very dry", "Skin"),
+        ("I have a wart", "Skin"), ("ringworm on my leg", "Skin"),
+        ("I want laser hair removal", "Skin"),  # the longer tag beats "hair"
+        ("blackhead extraction", "Skin"),  # no bare "extraction" tag sends this to Dental
     ],
 )  # fmt: skip
 def test_conditions_are_routed_by_code_not_by_the_model(db, said, specialty):
@@ -244,7 +255,7 @@ def test_spoken_times_that_are_not_one_time_are_still_asked_again(said):
 @pytest.mark.parametrize(
     ("said", "specialty", "matched"),
     [("I have itchiness", None, ["Hair", "Skin"]),  # skin or scalp: the agent asks which
-     ("itching on my skin", "Skin", ["Hair", "Skin"]),  # "itch" ties, "skin" alone is no tag
+     ("itching on my skin", "Skin", ["Hair", "Skin"]),  # "itch" ties, "skin" settles it
      ("my scalp is itching a lot", "Hair", ["Hair", "Skin"]),  # only Hair's data says scalp
      ("too many pimple", "Skin", ["Skin"]), ("cavities in two teeth", "Dental", ["Dental"]),
      ("I have piles", None, []), ("back pain", None, [])],  # "pain" alone is not "tooth pain"

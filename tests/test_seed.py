@@ -37,12 +37,13 @@ def test_seed_data_matches_the_clinic_specification():
     }  # fmt: skip
     assert "dandruff" in docs["Dr. Varun Kumar"]["treated_conditions"]
     assert "acne" in docs["Dr. Ananya Singh"]["treated_conditions"]
-    hair, skin = (
-        set(docs[n]["treated_conditions"]) for n in ("Dr. Varun Kumar", "Dr. Ananya Singh")
-    )
+    tags: dict[str, set[str]] = {}
+    for d in docs.values():
+        tags.setdefault(d["specialty"], set()).update(t.lower() for t in d["treated_conditions"])
     # No tag routes to two specialties, except on purpose: "itch" can be skin or scalp, so the
-    # tie makes the agent ask which (D-053).
-    assert hair & skin == {"itch"}
+    # tie makes the agent ask which (D-053). D-061 grew the lists; this keeps them apart.
+    assert tags["Hair"] & tags["Skin"] == {"itch"}
+    assert not tags["Dental"] & (tags["Hair"] | tags["Skin"])
 
 
 @pytest.fixture(scope="module")
