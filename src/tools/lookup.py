@@ -35,8 +35,27 @@ WEEKDAYS = {n.lower(): i for i in range(7) for n in (calendar.day_name[i], calen
 MONTHS = {
     n.lower(): i for i in range(1, 13) for n in (calendar.month_name[i], calendar.month_abbr[i])
 }
-FILLER_WORDS = {"on", "the", "this", "next", "coming", "of"}
+# D-067: the time is its own argument, so a part of the day in the day phrase is filler.
+FILLER_WORDS = {"on", "the", "this", "next", "coming", "upcoming", "of",
+                "morning", "afternoon", "evening", "night"}  # fmt: skip
 DAY_HELP = "I could not understand that day. Ask which day, e.g. Monday, tomorrow or the 15th."
+ORDINAL_WORDS = {w: i for i, w in enumerate(
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
+    "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth"
+    .split(), 1)} | {"thirtieth": 30}  # fmt: skip
+TENS = {"twenty": 20, "thirty": 30}
+
+
+def _ordinal_words(words: list[str]) -> list[str]:
+    """ "the twenty first" -> ["the", "21"]: ordinal words become the digits parse_day reads."""
+    out: list[str] = []
+    for w in words:
+        n = ORDINAL_WORDS.get(w)
+        if n and n < 10 and out and out[-1] in TENS:
+            out[-1] = str(TENS[out[-1]] + n)
+        else:
+            out.append(str(n) if n else w)
+    return out
 
 
 def _upcoming(today: date, day_of_month: int, month: int | None = None) -> date:
@@ -55,19 +74,33 @@ def _upcoming(today: date, day_of_month: int, month: int | None = None) -> date:
 def parse_day(text: str, today: date) -> date:
     """Resolve what the caller said against today (clinic time): code does the calendar.
 
-    Understands 2026-12-15, today, tomorrow, monday, the 15th, 15 december, dec 15th.
+    Understands 2026-12-15, today, tomorrow, monday, the 15th, 15 december, dec 15th, and
+    (D-067) a part of the day ("tomorrow evening"), ordinal words ("the twenty first"), and
+    "monday next week". "next week" alone names no day, so it is asked again.
     """
-    words = [w for w in re.sub(r"[,.]", " ", text.lower()).split() if w not in FILLER_WORDS]
-    phrase = " ".join(words)
     try:
-        return date.fromisoformat(phrase)
+        return date.fromisoformat(text.strip())
     except ValueError:
         pass
-    offsets = {"today": 0, "tomorrow": 1, "day after tomorrow": 2}
-    if phrase in offsets:
+    words = _ordinal_words(re.sub(r"[,.\-]", " ", text.lower()).split())
+    next_week = False
+    if "week" in words:  # "monday next week", "thursday this week"
+        i = words.index("week")
+        if i == 0 or words[i - 1] not in ("next", "this"):
+            raise ValueError(DAY_HELP)
+        next_week = words[i - 1] == "next"
+        del words[i - 1 : i + 1]
+    words = [w for w in words if w not in FILLER_WORDS]
+    phrase = " ".join(words)
+    offsets = {"today": 0, "tonight": 0, "tomorrow": 1, "day after tomorrow": 2}
+    if phrase in offsets and not next_week:
         return today + timedelta(offsets[phrase])
     if len(words) == 1 and words[0] in WEEKDAYS:  # today counts if it is that weekday
+        if next_week:  # the Monday after this week, then that weekday
+            return today + timedelta(7 - today.weekday() + WEEKDAYS[words[0]])
         return today + timedelta((WEEKDAYS[words[0]] - today.weekday()) % 7)
+    if next_week:
+        raise ValueError(DAY_HELP)
     ordinal = re.compile(r"\d{1,2}(st|nd|rd|th)?")
     numbers = [int(re.sub(r"\D", "", w)) for w in words if ordinal.fullmatch(w)]
     month = next((MONTHS[w] for w in words if w in MONTHS), None)
