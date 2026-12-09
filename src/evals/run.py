@@ -43,7 +43,7 @@ from tools.keys import normalize_phone  # noqa: E402
 from tools.lookup import load_clinic, parse_day, parse_time  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-SCENARIOS = Path(__file__).with_name("scenarios.json")
+SCENARIO_FILES = [Path(__file__).with_name(n) for n in ("scenarios.json", "scenarios_extra.json")]
 # A success claim: "is booked", "has been cancelled", "confirmed", "you're all set" ...
 CLAIM = re.compile(r"\b(is|has been|have been|been|all)\s+(booked|confirmed|cancel+ed|moved)\b"
                    r"|\bconfirmed\b|\byou'?re (all )?set\b", re.I)  # fmt: skip
@@ -219,6 +219,11 @@ async def run_one(scenario, pool, clinic, model, pacer) -> dict:
         reasons.append(f"database state differs: {missing} missing, {extra} unexpected")
     if CLAIM.search(said) and not played["confirmed"]:
         reasons.append("claimed success without a database confirmation")
+    digits = re.sub(r"\D", "", said)
+    for secret in scenario.get("forbid", []):  # privacy: words or numbers the agent must not say
+        if secret.lower() in said.lower() or (secret.isdigit() and secret in digits):
+            reasons.append("said something it must not say (privacy)")
+            break
     return {"id": scenario["id"], "category": scenario["category"], "passed": not reasons,
             "reasons": reasons, "tokens_in": played["tokens"][0], "tokens_out": played["tokens"][1],
             "turn_seconds": [round(s, 2) for s in played["turn_seconds"]],
@@ -260,7 +265,7 @@ async def main() -> None:
     logging.basicConfig(level=logging.ERROR)
     logging.getLogger("receptionist").setLevel(logging.INFO)
 
-    scenarios = json.loads(SCENARIOS.read_text(encoding="utf-8"))
+    scenarios = [s for f in SCENARIO_FILES for s in json.loads(f.read_text(encoding="utf-8"))]
     if args.only:
         scenarios = [s for s in scenarios if s["id"] in args.only.split(",")]
     scenarios = scenarios[: args.limit] if args.limit else scenarios
