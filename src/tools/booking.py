@@ -20,16 +20,21 @@ DB_ERRORS = (OSError, asyncpg.PostgresError, asyncpg.InterfaceError)
 CODE_TRIES = 6  # a 4-digit code can collide; pick another and try again
 KEY_GENERATIONS = 20  # re-booking a slot after cancelling it needs a fresh key
 
-UPSERT_PATIENT_SQL = (
-    "INSERT INTO patients (phone, name) VALUES ($1, $2)"
-    " ON CONFLICT (phone, name_key) DO UPDATE SET name = patients.name RETURNING id"
-)
 INSERT_APPT_SQL = (
     "INSERT INTO appointments (booking_code, doctor_id, patient_id, appointment_date, slot_start,"
     " slot_end, idempotency_key, quoted_fee_inr, rescheduled_from_id)"
     " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"
 )
 BY_KEY_SQL = "SELECT id, booking_code, status FROM appointments WHERE idempotency_key = $1"
+# D-066: patient and appointment in ONE statement. A statement is atomic on its own, so a failed
+# insert also undoes the patient upsert, without BEGIN/SAVEPOINT/RELEASE/COMMIT round trips.
+BOOK_SQL = (
+    "WITH p AS (INSERT INTO patients (phone, name) VALUES ($2, $3)"
+    " ON CONFLICT (phone, name_key) DO UPDATE SET name = patients.name RETURNING id)"
+    " INSERT INTO appointments (booking_code, doctor_id, patient_id, appointment_date, slot_start,"
+    " slot_end, idempotency_key, quoted_fee_inr)"
+    " SELECT $1, $4, p.id, $5, $6, $7, $8, $9 FROM p RETURNING id"
+)
 
 
 class _Concurrent(Exception):
@@ -66,16 +71,18 @@ async def _pick_key(conn, base: str):
     raise RuntimeError("too many stale keys for one request")
 
 
-async def _insert(conn, clinic, doctor, patient_id, day, start, key, from_id=None):
-    """Insert the appointment with a fresh booking code; retries on a code collision."""
+async def _insert(conn, sql: str, *args):
+    """Run an appointment INSERT ... RETURNING id with a fresh booking code as $1; retries on a
+    code collision. Inside a transaction (reschedule's, or an eval's) a savepoint keeps that
+    transaction usable after a failed insert; outside one the statement is its own (D-066)."""
     for _ in range(CODE_TRIES):
         code = f"MRC-{random.randrange(10000):04d}"
         try:
-            async with conn.transaction():  # a savepoint: a failed insert must not abort the caller
-                new_id = await conn.fetchval(
-                    INSERT_APPT_SQL, code, doctor.id, patient_id, day, start, _slot_end(start),
-                    key, doctor.fee, from_id, timeout=DB_TIMEOUT_S,
-                )  # fmt: skip
+            if conn.is_in_transaction():
+                async with conn.transaction():
+                    new_id = await conn.fetchval(sql, code, *args, timeout=DB_TIMEOUT_S)
+            else:
+                new_id = await conn.fetchval(sql, code, *args, timeout=DB_TIMEOUT_S)
             return new_id, code
         except asyncpg.UniqueViolationError as e:
             if e.constraint_name != "appointments_booking_code_key":
@@ -146,10 +153,9 @@ async def _book(conn, clinic, doctor_id, day, start, patient_name, phone, now) -
     if not av.ok:
         return BookResult("unavailable", reason=av.code, detail=av.detail,
                           alternatives=av.alternatives)  # fmt: skip
-    try:
-        async with conn.transaction():  # patient and appointment commit together or not at all
-            patient_id = await conn.fetchval(UPSERT_PATIENT_SQL, phone, name, timeout=DB_TIMEOUT_S)
-            new_id, code = await _insert(conn, clinic, doctor, patient_id, day, start, key)
+    try:  # patient and appointment commit together or not at all: one statement (D-066)
+        new_id, code = await _insert(conn, BOOK_SQL, phone, name, doctor.id, day, start,
+                                     _slot_end(start), key, doctor.fee)  # fmt: skip
     except (asyncpg.UniqueViolationError, asyncpg.CheckViolationError) as e:
         return await _lost_race(conn, clinic, e, key, day, start, doctor, now)
     return BookResult("booked", new_id, code)
@@ -321,8 +327,10 @@ async def _reschedule(conn, clinic, booking_code, phone, new_day, new_start, doc
                           alternatives=av.alternatives)  # fmt: skip
     try:
         async with conn.transaction():  # insert new + mark old commit together or not at all
-            new_id, new_code = await _insert(conn, clinic, doctor, old["patient_id"], new_day,
-                                             new_start, key, from_id=old["id"])  # fmt: skip
+            new_id, new_code = await _insert(
+                conn, INSERT_APPT_SQL, doctor.id, old["patient_id"], new_day, new_start,
+                _slot_end(new_start), key, doctor.fee, old["id"],
+            )  # fmt: skip
             if await conn.fetchval(MOVE_OLD_SQL, old["id"], timeout=DB_TIMEOUT_S) is None:
                 raise _Concurrent
     except _Concurrent:  # a concurrent change won: the rollback left everything as it was

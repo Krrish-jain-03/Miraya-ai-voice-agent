@@ -7,10 +7,41 @@ from datetime import UTC, date, datetime, time
 import pytest
 from dbutil import NOW, FakePool, jan, seeded_schema
 
+from db.migrate import connect
 from tools.booking import book, cancel, find_appointments, reschedule
 from tools.lookup import load_clinic
 
 MON, TUE = jan(6), jan(7)
+
+
+class AutoCommit:
+    """A connection outside any transaction, as production has, pinned to the test schema.
+    Each statement runs in its own transaction with SET LOCAL: that IS autocommit, and unlike a
+    session SET it cannot reach the live schema through Neon's transaction-mode pooler (a
+    session SET did, once: one row, removed by hand)."""
+
+    def __init__(self, conn, schema):
+        self._conn, self._schema = conn, schema
+
+    def is_in_transaction(self):
+        return False
+
+    def __getattr__(self, name):  # fetch, fetchrow, fetchval, execute
+        async def one(*args, **kwargs):
+            async with self._conn.transaction():
+                await self._conn.execute(f'SET LOCAL search_path TO "{self._schema}", public')
+                return await getattr(self._conn, name)(*args, **kwargs)
+
+        return one
+
+
+async def run_async(db, fn):
+    pool = FakePool(db["schema"])
+    try:
+        async with pool.acquire() as c:
+            return await fn(c)
+    finally:
+        await pool.close()
 ASHA, BALA, CHIT = "98765 43210", "9876500002", "9876500003"
 
 
@@ -124,6 +155,36 @@ def test_six_different_patients_racing_for_one_slot_get_one_booking_and_alternat
     assert rows == 1 and len(losers) == 5
     assert {r.reason for r in losers} == {"slot_already_booked"}
     assert all(r.alternatives for r in losers)  # never a bare "no"
+
+
+def test_racing_new_patients_on_bare_connections_leave_one_booking_and_no_orphan_patients(db):
+    """D-066: production books on a plain pooled connection, outside any transaction, so the
+    one-statement path (no savepoint) runs. A loser's patient upsert must be undone with its
+    failed insert: one booking and one patient row survive."""
+
+    async def bare_book(clinic, i):
+        conn = await connect()
+        try:
+            auto = AutoCommit(conn, db["schema"])
+            return await make(auto, clinic, name=f"Q{i}", phone=f"987650020{i}")
+        finally:
+            await conn.close()
+
+    async def fn(c, clinic):
+        await c.execute("DELETE FROM appointments; DELETE FROM patients")
+        return clinic
+
+    clinic = run(db, fn)
+
+    async def go():
+        results = await asyncio.gather(*(bare_book(clinic, i) for i in range(6)))
+        return results, await run_async(db, lambda c: c.fetchrow(
+            "SELECT (SELECT count(*) FROM appointments) AS a, (SELECT count(*) FROM patients)"
+            " AS p, (SELECT count(*) FROM patients WHERE phone LIKE '+91987650020%') AS q"))
+
+    results, counts = asyncio.run(go())
+    assert [r.status for r in results].count("booked") == 1
+    assert (counts["a"], counts["p"], counts["q"]) == (1, 1, 1)
 
 
 def test_a_cancelled_slot_can_be_booked_again_by_the_same_person(db):
