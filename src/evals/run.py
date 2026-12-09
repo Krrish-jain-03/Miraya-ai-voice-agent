@@ -4,7 +4,7 @@ Scripted callers drive the REAL agent (real LLM, real tools) in text mode on a t
 schema. The final DATABASE STATE decides pass or fail, never what the agent said. A second check
 fails any run where the agent claimed success without a database confirmation.
 
-    uv run python src/evals/run.py --model openai/gpt-oss-120b --only book_blood_nair
+    uv run python src/evals/run.py --only book_blood_nair   # Gemma, the model callers get
 """
 
 import argparse
@@ -31,6 +31,7 @@ from receptionist import (  # noqa: E402
     BASE_INSTRUCTIONS,
     FILLER_CHECK,
     FILLER_WRITE,
+    PRIMARY_MODEL,
     CallState,
     Receptionist,
     make_llm,
@@ -167,7 +168,7 @@ async def play(scenario: dict, pool, clinic, model: str, pacer: Pacer, counter: 
                     msgs += not by_code
                     transcript.append({"agent": text_out})
                 elif kind == "FunctionCall":
-                    transcript.append({"tool": item.name})
+                    transcript.append({"tool": item.name, "args": item.arguments})  # synthetic
                 elif kind == "FunctionCallOutput":
                     confirmed = confirmed or str(item.output).startswith("Confirmed:")
             per_turn_msgs.append(msgs)
@@ -250,7 +251,7 @@ def report(results: list[dict], model: str) -> None:
 
 async def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="openai/gpt-oss-120b")
+    ap.add_argument("--model", default=PRIMARY_MODEL)  # Gemma: what live calls use
     ap.add_argument("--only", help="comma-separated scenario ids")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--tpm", type=int, default=6500, help="tokens/minute budget for pacing")

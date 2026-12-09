@@ -289,7 +289,10 @@ async def guarded(ctx: RunContext[CallState], fn, filler: str = FILLER_CHECK):
     """Run fn(pool, clinic) with a spoken filler if it is slow; failures become ToolErrors."""
     try:
         pool, clinic = await ctx.userdata.ready
-        async with ctx.with_filler(filler, delay=FILLER_DELAY_S):
+        # D-064: heard, never in the history: Gemma answered its own "One moment." in the
+        # history ("No problem, take your time.") instead of the tool's result.
+        say = lambda _step: ctx.session.say(filler, add_to_chat_ctx=False)  # noqa: E731
+        async with ctx.with_filler(say, delay=FILLER_DELAY_S):
             return await fn(pool, clinic)
     except ValueError as e:  # bad name, date or slot: the message is written by us
         raise ToolError(str(e)) from None
@@ -528,8 +531,10 @@ class Receptionist(Agent):
                     "answer is the specialty to book, so do not call this tool again for it.")
         # D-063: the list missed ("fine lines"). The model's reading counts only if it names a
         # specialty this clinic has, and only after the caller agrees: a wrong guess costs a turn.
-        guess = next((s for s in clinic.specialties
-                      if likely and s.lower() == likely.strip().lower()), None)  # fmt: skip
+        # Whole words, exactly one: Gemma says "Skin consultation"; "Skin or Hair" is no guess.
+        said = f" {' '.join(re.findall(r'[a-z0-9]+', (likely or '').lower()))} "
+        named = [s for s in clinic.specialties if f" {s.lower()} " in said]
+        guess = named[0] if len(named) == 1 else None
         if guess:
             logger.info("specialty from the model, not the list: %s", guess)  # never their words
             return (f"The clinic's list does not name this, but it may be {guess}. Ask the caller "

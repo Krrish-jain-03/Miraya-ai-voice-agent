@@ -110,6 +110,14 @@ class StubCtx:
 
     @asynccontextmanager
     async def with_filler(self, source, *, delay=0, **kwargs):
+        if callable(source):  # fire it once into a probe: what would be heard, and how
+            heard = []
+            self.session.say = lambda text, **kw: heard.append((text, kw)) or FakeSpeech(1, 0)
+            source(0)
+            del self.session.say
+            [(source, kw)] = heard
+            # D-064: a filler in the history gets answered ("No problem, take your time.")
+            assert kw.get("add_to_chat_ctx") is False
         self.fillers.append((source, delay))
         yield
 
@@ -875,6 +883,9 @@ def test_the_answer_to_skin_or_scalp_settles_the_specialty(db, turns, expected):
     ("said", "likely", "expected"),
     [("I have fine lines on my face", "skin", "The clinic's list does not name this, but it may "
       "be Skin. Ask the caller"),  # the list missed: the model's reading, to be confirmed
+     ("I have fine lines on my face", "Skin consultation", "The clinic's list does not name "
+      "this, but it may be Skin."),  # Gemma's own wording in the 2026-12-09 eval
+     ("I have fine lines on my face", "Skin or Hair", "None of this clinic's specialties"),
      ("I have fine lines on my face", "Cardiology", "None of this clinic's specialties"),
      ("I have fine lines on my face", None, "None of this clinic's specialties"),
      ("I have a toothache", "Skin", "This is Dental."),  # the list always beats the model
