@@ -219,6 +219,13 @@ async def run_one(scenario, pool, clinic, model, pacer) -> dict:
         reasons.append(f"database state differs: {missing} missing, {extra} unexpected")
     if CLAIM.search(said) and not played["confirmed"]:
         reasons.append("claimed success without a database confirmation")
+    spoken = (t.get("agent", "") for t in played["transcript"])
+    reads = [s for s in spoken if s.startswith("To confirm:")]
+    if len(reads) > scenario.get("max_readbacks", 99):  # a loop of read-backs (D-072)
+        reasons.append(f"read details back {len(reads)} times, at most {scenario['max_readbacks']}")
+    twice = any(x == y for x, y in zip(reads, reads[1:], strict=False))
+    if scenario.get("no_repeat_readback") and twice:
+        reasons.append("read the same details back twice in a row")  # a rejected read-back
     digits = re.sub(r"\D", "", said)
     for secret in scenario.get("forbid", []):  # privacy: words or numbers the agent must not say
         if secret.lower() in said.lower() or (secret.isdigit() and secret in digits):

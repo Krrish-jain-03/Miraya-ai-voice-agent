@@ -26,7 +26,7 @@ PERSONA = (
     "script does not give, answer briefly and plausibly without inventing a different doctor, "
     "day, time or phone number. The agent will read your details back and ask you to confirm "
     "before it acts: that is expected. If they match your script, say yes; if they do not, "
-    "correct them. When you have nothing left to ask, thank them and end."
+    "correct them. When you have nothing left to ask, thank them and end.{interrupt}"
 )
 KEY = ("doctor", "day", "time", "phone")
 
@@ -57,9 +57,10 @@ def main() -> None:
                 continue
             sc = fill(raw, tokens)
             script = "\n".join(f'{i}. "{t}"' for i, t in enumerate(sc["turns"], 1))
+            interrupt = " " + sc["interrupt"] if sc.get("interrupt") else ""
             scenarios.append({
                 "id": f"SCN_{sc['id']}", "label": sc["id"],
-                "instructions": PERSONA.format(script=script),
+                "instructions": PERSONA.format(script=script, interrupt=interrupt),
                 "agent_expectations": expectation(sc),
                 "tags": {"feature": sc["category"]},
                 "userdata": {"seed": sc.get("seed", []), "expected_rows": sc["expect"]["rows"]},

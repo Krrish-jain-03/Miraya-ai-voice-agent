@@ -17,7 +17,7 @@ class SchemaPool:
 
     @asynccontextmanager
     async def _session(self):
-        if self._conn is None:
+        if self._conn is None or self._conn.is_closed():  # Neon drops idle connections (D-072)
             self._conn = await connect()
         async with self._conn.transaction():
             await self._conn.execute(f'SET LOCAL search_path TO "{self.schema}", public')
