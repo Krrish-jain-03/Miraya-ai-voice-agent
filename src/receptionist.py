@@ -172,6 +172,25 @@ GROQ_REASONING_EFFORT = "low"  # gpt-oss on Groq: the lowest it accepts ("none" 
 INFERENCE_MODELS = {"google/gemma-4-31b-it": {}, "openai/gpt-6-luna": {"reasoning_effort": "none"}}
 
 
+def _without_extra(chat_ctx: llm.ChatContext) -> llm.ChatContext:
+    """A copy of the history with provider-private `extra` removed (D-071). Gemma's replies carry
+    thought signatures there; the SDK sends them as `extra_content`, which Groq answers with
+    HTTP 400. The call's own history is left alone, so Gemma still gets its signatures back."""
+    if not any(getattr(item, "extra", None) for item in chat_ctx.items):
+        return chat_ctx  # the common case: nothing to strip, nothing to copy
+    return llm.ChatContext([
+        item.model_copy(update={"extra": {}}) if getattr(item, "extra", None) else item
+        for item in chat_ctx.items
+    ])  # fmt: skip
+
+
+class _GroqLLM(groq.LLM):
+    """Groq behind a shared history: it never sees what another provider left in it."""
+
+    def chat(self, *, chat_ctx, **kwargs):
+        return super().chat(chat_ctx=_without_extra(chat_ctx), **kwargs)
+
+
 def make_llm(model: str = "openai/gpt-oss-120b") -> llm.LLM:
     """One tool call per step, low randomness and a hard length cap, so replies cannot run on."""
     if model in INFERENCE_MODELS:
@@ -179,7 +198,7 @@ def make_llm(model: str = "openai/gpt-oss-120b") -> llm.LLM:
             "temperature": 0.3, "parallel_tool_calls": False, "max_completion_tokens": 300,
             **INFERENCE_MODELS[model],
         })  # fmt: skip
-    return groq.LLM(
+    return _GroqLLM(
         model=model, temperature=0.3, parallel_tool_calls=False, max_completion_tokens=300,
         reasoning_effort=GROQ_REASONING_EFFORT,
     )  # fmt: skip
