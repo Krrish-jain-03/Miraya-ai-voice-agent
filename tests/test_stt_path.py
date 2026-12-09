@@ -78,3 +78,14 @@ def test_the_vad_is_loaded_once_per_worker_process_not_per_call():
     assert agent.server.setup_fnc is agent.prewarm
     src = inspect.getsource(agent.entrypoint)
     assert 'ctx.proc.userdata["vad"]' in src and "VAD.load(" not in src
+
+
+def test_the_vad_ends_speech_after_0_30_s_of_silence_not_the_default_0_55():
+    """D-065: cloud calls 2026-12-09 waited 0.58 s at the end of every turn: Silero's default."""
+    from types import SimpleNamespace
+
+    import agent
+
+    proc = SimpleNamespace(userdata={})
+    agent.prewarm(proc)
+    assert proc.userdata["vad"]._opts.min_silence_duration == agent.VAD_SILENCE_S == 0.30

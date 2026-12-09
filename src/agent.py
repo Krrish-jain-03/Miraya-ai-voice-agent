@@ -30,6 +30,10 @@ from receptionist import (
 )
 
 logger = logging.getLogger("agent")
+# D-065: the turn detector starts only when the VAD declares the speech over, after this much
+# silence. Silero's default 0.55 s was the whole 0.58 s end-of-turn wait on every turn; final
+# transcripts land ~0.30 s after speech, so going lower would decide on partial words.
+VAD_SILENCE_S = 0.30
 load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
 
 
@@ -37,7 +41,7 @@ load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from
 def prewarm(proc: JobProcess) -> None:
     """Once per worker process, before any call: the VAD model is read-only, so every call in
     this process shares it instead of loading its own while the caller waits (D-056)."""
-    proc.userdata["vad"] = silero.VAD.load()
+    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=VAD_SILENCE_S)
 
 
 server = AgentServer(setup_fnc=prewarm)

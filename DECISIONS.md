@@ -620,3 +620,14 @@ Template:
 - **Alternatives rejected:** prompt text "never answer the filler" (more tokens, and the model would still see the line); filler off (D-059 kept it for steps over 1.0 s); exact match with a prompt rule "pass only the bare name" (the model's phrasing varies; code should accept it).
 - **Why:** What the model reads must be what was decided, not what the speaker played while waiting. An eval that passes without exercising its feature proves nothing.
 - **Measurable impact:** On Gemma: 4/4 (the model-guess scenario, midday_break_then_evening, book_procedure_becomes_consultation, and no_nothing_hangs_up, which FAILED on 2026-12-05). Zero "take your time". About 9.9K tokens per scenario against 13.2K before the fix (one wasted model turn gone). Log line `specialty from the model, not the list: Skin` seen. Full suite 685 passed, ruff clean.
+
+## D-065: VAD silence 0.55 s to 0.30 s: the real floor under every end-of-turn wait
+
+- **Date:** 2026-12-09
+- **Phase:** 4 (latency tuning)
+- **Evidence (Phase 4 benchmark, 3 cloud calls 2026-12-09, D-064 build, all 32 turns on Gemma):** heard_after P50 1.51 s, P95 2.86 s (29 turns). No-tool turns P50 1.25 s, lookups 1.57 s, writes 3.34 s (write `tool_s` 0.904 / 1.088 s). `end_of_turn_delay` 0.577 s on nearly every turn, and D-052 (`min_delay` 0.3 to 0.2) never moved it. The SDK (`audio_recognition.py`) runs end-of-turn detection on the VAD's END_OF_SPEECH, which Silero sends only after `min_silence_duration` of silence (default 0.55 s); `min_delay` counts from the last speech, so it had already passed.
+- **Decision:** `silero.VAD.load(min_silence_duration=0.30)` (`VAD_SILENCE_S` in `agent.py`). Endpointing stays fixed, `min_delay` 0.2, `max_delay` 1.2. A test pins the value.
+- **Alternatives rejected:** 0.2 s or lower (the final transcript arrives ~0.30 s after speech, so the turn would be judged on partial words); keeping 0.55 s and doing the single-statement booking first (saves ~0.1-0.2 s on ~2 turns per call; this saves ~0.25 s on every turn); dynamic endpointing (D-052: calls stop being comparable).
+- **Why:** The biggest fixed cost, on every turn, set by a default nobody had chosen.
+- **Risks to watch:** a caller pausing mid-number may be cut (the turn detector still holds an unfinished turn up to `max_delay` 1.2 s); more preemptive requests started and cancelled (`llm_cancelled`), so a little more Gemma credit.
+- **Measurable impact:** To verify on 2 calls (one phone number said in two chunks with a pause): `end_of_turn_delay` P50 ~0.33 s (from 0.58), heard_after P50 ~1.25 s (from 1.51), no cut phone numbers, and `llm_cancelled` against the table above. Honest floor on this stack: ~0.33 s + 0.24 s model + 0.33 s TTS = ~0.9 s, so the 0.8 s median target needs a different lever (TTS first byte, or the reply started before the turn ends).
