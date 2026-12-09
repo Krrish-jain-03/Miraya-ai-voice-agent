@@ -19,6 +19,7 @@ from livekit.agents import (
 )
 from livekit.plugins import deepgram, silero
 
+import sim_wiring
 from metrics_logger import attach_metrics_logger
 from receptionist import (
     CallState,
@@ -78,9 +79,11 @@ def make_stt():
     return stt, path
 
 
-@server.rtc_session()
+@server.rtc_session(on_simulation_end=sim_wiring.grade)
 async def entrypoint(ctx: JobContext) -> None:
-    state = CallState(ready=asyncio.create_task(open_call()))  # DB connects while models load
+    sim = ctx.simulation_context()  # None on every real call: production path is unchanged (D-070)
+    opening = sim_wiring.open_simulated_call(sim) if sim else open_call()  # throwaway schema
+    state = CallState(ready=asyncio.create_task(opening))  # DB connects while models load
     model = make_session_llm()  # Gemma on LiveKit Inference, then Groq (D-043)
     stt, stt_path = make_stt()
     tts, tts_path = make_tts()
@@ -115,7 +118,8 @@ async def entrypoint(ctx: JobContext) -> None:
         # after a read timeout pays for the whole prompt again.
         conn_options=SessionConnectOptions(llm_conn_options=APIConnectOptions(max_retry=1)),
     )
-    attach_metrics_logger(session, tags={"stt_path": stt_path, "tts_path": tts_path})
+    if sim is None:  # simulated turns must not pollute the live-call latency log
+        attach_metrics_logger(session, tags={"stt_path": stt_path, "tts_path": tts_path})
     attach_silence_guard(session)
 
     async def delete_room() -> None:  # a closed session must also disconnect the caller
