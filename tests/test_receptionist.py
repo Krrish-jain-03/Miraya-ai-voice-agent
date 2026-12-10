@@ -155,7 +155,8 @@ def test_tools_are_registered_with_strict_schemas_within_the_token_budget():
 def test_static_prompt_stays_within_budget_and_holds_no_clinic_data():
     # D-036: about 600 tokens, re-sent on every request; clinic names come from data (rule 9)
     # D-047 added the early-clash sentence: 2900 -> 3000.
-    assert len(BASE_INSTRUCTIONS) < 3000
+    # D-073 added the "no, with nothing new" rule (+128 characters, about 30 tokens): 3000 -> 3150.
+    assert len(BASE_INSTRUCTIONS) < 3150
     for word in ("Dental", "Skin", "Hair", "root canal", "PRP"):
         assert word not in BASE_INSTRUCTIONS
 
