@@ -1,4 +1,4 @@
-"""Phase 1 voice pipeline: Deepgram STT -> Groq LLM -> Deepgram TTS over LiveKit WebRTC."""
+"""Voice pipeline: Deepgram STT -> Gemma 4 (Groq fallback) -> Deepgram TTS, over LiveKit WebRTC."""
 
 import asyncio
 import logging
