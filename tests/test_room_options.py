@@ -1,0 +1,25 @@
+"""D-075: noise suppression is on by default, can be switched off, and a typo stops the agent."""
+
+import pytest
+from livekit.agents import NOT_GIVEN
+
+from agent import make_room_options
+
+
+def test_noise_suppression_is_on_by_default(monkeypatch):
+    monkeypatch.delenv("NOISE_CANCELLATION", raising=False)
+    monkeypatch.setenv("LIVEKIT_URL", "wss://x.livekit.cloud")
+    monkeypatch.setenv("LIVEKIT_API_KEY", "key")
+    monkeypatch.setenv("LIVEKIT_API_SECRET", "secret" * 6)
+    assert make_room_options().audio_input.noise_cancellation is not None
+
+
+def test_it_can_be_switched_off_for_an_ab_or_console_run(monkeypatch):
+    monkeypatch.setenv("NOISE_CANCELLATION", "off")
+    assert make_room_options().audio_input is NOT_GIVEN  # the SDK's own defaults
+
+
+def test_a_typo_stops_the_agent_instead_of_silently_comparing_the_same_thing(monkeypatch):
+    monkeypatch.setenv("NOISE_CANCELLATION", "of")
+    with pytest.raises(ValueError, match="NOISE_CANCELLATION"):
+        make_room_options()

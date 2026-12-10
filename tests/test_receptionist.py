@@ -24,6 +24,7 @@ from receptionist import (
     FILLER_CHECK,
     FILLER_DELAY_S,
     FILLER_WRITE,
+    FILLER_WRITE_DELAY_S,
     CallState,
     DraftCutter,
     Receptionist,
@@ -337,7 +338,7 @@ def test_the_booking_flow_is_spoken_by_code_then_confirmed(db):
     assert confirmed.startswith("The appointment is booked. Your booking code is M R C")
     assert confirmed.endswith("Is there anything else I can help you with?")
     assert ctx.userdata.pending is None and ctx.interruptions_blocked
-    assert (FILLER_WRITE, FILLER_DELAY_S) in ctx.fillers
+    assert (FILLER_WRITE, FILLER_WRITE_DELAY_S) in ctx.fillers  # D-075: later than a lookup's
 
 
 def test_a_correction_replaces_the_stored_number_and_the_new_number_is_what_is_spoken(db):
@@ -913,3 +914,12 @@ def test_fillers_are_short_and_only_for_steps_that_are_really_slow():
     the filler to finish. The answer always waits for the whole filler, so it must stay short."""
     assert FILLER_DELAY_S >= 1.0
     assert all(len(f) <= 15 for f in (FILLER_CHECK, FILLER_WRITE))
+
+
+def test_a_normal_write_finishes_before_its_filler_can_start():
+    """D-075: writes measured 0.90 to 1.27 s (`tool_s`, cloud calls 2026-12-09). A filler at 1.0 s
+    fired just before the result and the success line waited behind it (heard 3.2 to 3.9 s).
+    The threshold must stay above the slowest normal write, with some room for Neon's jitter."""
+    slowest_normal_write_s = 1.27
+    assert FILLER_WRITE_DELAY_S >= slowest_normal_write_s + 0.3
+    assert FILLER_WRITE_DELAY_S > FILLER_DELAY_S

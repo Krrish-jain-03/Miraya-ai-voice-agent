@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "asyncpg>=0.32.0",
     "livekit-agents[deepgram,groq,silero]>=1.9,<2",
+    "livekit-plugins-ai-coustics>=0.3.6",
     "python-dotenv>=1.2.4",
     "tzdata>=2026.6",
 ]

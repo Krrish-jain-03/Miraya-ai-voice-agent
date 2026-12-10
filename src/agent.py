@@ -16,8 +16,9 @@ from livekit.agents import (
     TurnHandlingOptions,
     cli,
     inference,
+    room_io,
 )
-from livekit.plugins import deepgram, silero
+from livekit.plugins import ai_coustics, deepgram, silero
 
 import sim_wiring
 from metrics_logger import attach_metrics_logger
@@ -79,6 +80,20 @@ def make_stt():
     return stt, path
 
 
+def make_room_options() -> room_io.RoomOptions:
+    """D-075: background-noise suppression (ai-coustics Quail L, included with LiveKit Cloud) on
+    the caller's audio, before VAD and speech-to-text. In the noisy-microphone audio simulation
+    the agent never noticed the caller speaking (2 of 2 runs). NOISE_CANCELLATION=off for an
+    A/B or a console run; a typo stops the agent at start, like the path switches above."""
+    mode = os.environ.get("NOISE_CANCELLATION", "on").strip().lower()
+    if mode not in ("on", "off"):
+        raise ValueError(f"NOISE_CANCELLATION must be 'on' or 'off', not {mode!r}")
+    if mode == "off":
+        return room_io.RoomOptions()
+    enhancer = ai_coustics.audio_enhancement(model=ai_coustics.EnhancerModel.QUAIL_L)
+    return room_io.RoomOptions(audio_input=room_io.AudioInputOptions(noise_cancellation=enhancer))
+
+
 @server.rtc_session(on_simulation_end=sim_wiring.grade)
 async def entrypoint(ctx: JobContext) -> None:
     sim = ctx.simulation_context()  # None on every real call: production path is unchanged (D-070)
@@ -136,7 +151,9 @@ async def entrypoint(ctx: JobContext) -> None:
     instructions, pool = await instructions_for(state)  # normally ready long before this line
     if pool is not None:
         ctx.add_shutdown_callback(pool.close)
-    await session.start(room=ctx.room, agent=Receptionist(instructions))
+    await session.start(
+        room=ctx.room, agent=Receptionist(instructions), room_options=make_room_options()
+    )
     greeting = "Greet the caller and ask how you can help."
     if pool is None:  # database down: say so before the caller spends effort on details
         greeting = "Greet the caller, then say at once that scheduling is unavailable right now."

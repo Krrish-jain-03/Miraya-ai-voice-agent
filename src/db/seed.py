@@ -56,15 +56,16 @@ async def load_seed(conn: asyncpg.Connection, data: dict) -> int:
                 cid, d["name"], d["specialty"], d.get("qualifications"), d.get("pronouns"),
                 d["consultation_fee_inr"], d.get("treated_conditions", []),
             )  # fmt: skip
-            for h in d["hours"]:
-                for weekday in h["weekdays"]:
-                    await conn.execute(
-                        "INSERT INTO doctor_schedules VALUES ($1, $2, $3, $4)"
-                        " ON CONFLICT (doctor_id, weekday, start_time)"
-                        " DO UPDATE SET end_time = EXCLUDED.end_time",
-                        ids[d["name"]], weekday, time.fromisoformat(h["start"]),
-                        time.fromisoformat(h["end"]),
-                    )  # fmt: skip
+            # D-075: one batched call for all of the doctor's windows (30 rows were 30+ round trips
+            # to Neon: about 6 s, which made a simulated call's greeting arrive after 10 s).
+            await conn.executemany(
+                "INSERT INTO doctor_schedules VALUES ($1, $2, $3, $4)"
+                " ON CONFLICT (doctor_id, weekday, start_time)"
+                " DO UPDATE SET end_time = EXCLUDED.end_time",
+                [(ids[d["name"]], weekday, time.fromisoformat(h["start"]),
+                  time.fromisoformat(h["end"]))
+                 for h in d["hours"] for weekday in h["weekdays"]],
+            )  # fmt: skip
         for e in clinic.get("exceptions", []):
             who = ids[e["doctor"]] if e.get("doctor") else None
             start = time.fromisoformat(e["start"]) if e.get("start") else None

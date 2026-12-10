@@ -45,6 +45,8 @@ A booking, cancellation or move is always two steps, so the model cannot write b
 | A retry books twice | Unique `idempotency_key` derived from the request; the same request always yields the same key |
 | Booking outside a doctor's shift | Trigger in `src/db/schema.sql` (a CHECK cannot read another table) |
 | Model invents a clinic fact | Doctors, specialties, hours and slot lengths are database rows; the static prompt holds no clinic data and a test caps its size |
+| Noisy line | Background-noise suppression (ai-coustics, included with LiveKit Cloud) on the caller's audio; `NOISE_CANCELLATION=off` to compare |
+| Misheard name ("Named, test patient") | A leading spoken field cue is stripped; the graders fail a stored name that still holds one |
 | Patient data in logs | `logs/metrics.jsonl` holds timings and token counts only: no transcripts, no phone numbers |
 
 ## Results
@@ -72,23 +74,34 @@ first audible byte, measured on the agent):
 | All turns (35 turns, 3 calls) [D-065] | **1.28 s** | 3.27 s |
 | Turns with no tool call | 0.73 s | n/a |
 | Lookups | 1.47 s | n/a |
-| Writes (database commit) | 3.2 to 3.9 s | n/a |
+| Writes (database commit), before D-075 | 3.2 to 3.9 s | n/a |
+
+D-075 moved the write filler's threshold from 1.0 s to 1.8 s, because "Just a moment." started just
+before a 1 s write finished and the success sentence waited behind it. The expected result is about
+2.0 s for a write; **this has not been measured on a live call yet**, so the table above is unchanged.
 
 Stage costs: end-of-turn wait 0.34 s, model first token about 0.5 s, speech synthesis first byte about
 0.4 s. The full before/after history of every tuning step is in [LATENCY_LOG.md](LATENCY_LOG.md).
 
-**Tests:** 743 pytest tests (real Neon database, throwaway schemas) and `ruff check .` clean.
+**Tests:** the pytest suite runs against a real Neon database in throwaway schemas, and `ruff check .` is clean (counts in DECISIONS.md).
 
 ## Known gaps
 
 - **Latency target missed.** Median 1.28 s against 0.8 s, P95 3.27 s against 1.5 s. The floor on this
-  stack is about 0.9 s (D-065); write turns are the worst (the filler "Just a moment" can delay the
-  result), and lookups need two model passes.
+  stack is about 0.9 s (D-065). Write turns were the worst (fixed in D-075, not yet re-measured live).
+  Lookups still need two model passes: their answers are phrased by the model, because the next
+  question depends on what the caller has already said, so they were not moved into code.
 - **The simulator hears more latency than the agent reports.** On audio simulations the caller heard a
   median of 2.5 to 3.2 s on every turn, while the agent's own figure on the same runs was about 1.3 s
   and its stage timings summed to about 1.2 s. The gap is a steady 1.2 to 1.5 s on every turn, not only
   on tool turns, so it does not come from our pipeline stages. We have not found its source (simulator
   caller-side timing, audio transport, or both), so we quote only the agent-side figure above.
+- **Audio simulation startup race (simulation only).** About a third of audio simulation runs ended
+  with "agent went silent for 30 s" and no conversation, on clean and noisy audio alike. The likely
+  cause is that each simulated call built its database for about 9 s before greeting, while the
+  simulator speaks first after about 10 s of silence. Startup is now about 4.6 s and a 3-run probe passed
+  3/3 (2/3 before), which is suggestive and not proof. Real calls do not build a database, so
+  production is not exposed.
 - **Spoken read-backs are long.** Digits are read one at a time; a full read-back takes about 17 s.
 - **A truncated caller turn** (speech-to-text cut it to "doctor") produced an invented doctor name once in
   audio. The same sentence in full text is handled correctly.
@@ -135,5 +148,5 @@ LiveKit Cloud at runtime, not baked into the image. `lk agent deploy` ships it.
 | `src/db/` | Schema, migration, seed data (clinics are rows, not code) |
 | `src/evals/` | Scenario files, text-mode runner, throwaway schema pool, simulation YAML builder |
 | `src/sim_wiring.py` | Seeds a scenario's database and grades the final state under `lk agent simulate` |
-| `tests/` | 743 tests |
+| `tests/` | The pytest suite (real database, throwaway schemas) |
 | `DECISIONS.md` | Every trade-off: decision, alternatives rejected, why, measured impact |

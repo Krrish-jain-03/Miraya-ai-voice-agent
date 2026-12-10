@@ -118,6 +118,16 @@ async def final_rows(pool) -> set[tuple]:
     return {tuple(r[k] for k in keys) for r in rows}
 
 
+STRAY_NAME = re.compile(r"\b(name|named|number|phone)\b", re.I)  # a spoken field cue in a name
+
+
+async def stray_names(pool) -> int:
+    """D-075: stored patient names that hold a field cue ("Named, test patient"). The row
+    comparison never reads the name, so a booking under a garbled name used to pass."""
+    rows = await pool.fetch("SELECT name FROM patients")
+    return sum(1 for r in rows if STRAY_NAME.search(r["name"]))
+
+
 def expected_rows(clinic, spec: list[dict]) -> set[tuple]:
     return {
         (e["status"], *when(clinic, e["day"], e["time"]), e["specialty"], e["doctor"],
@@ -217,6 +227,8 @@ async def run_one(scenario, pool, clinic, model, pacer) -> dict:
     if got != wanted:
         missing, extra = len(wanted - got), len(got - wanted)
         reasons.append(f"database state differs: {missing} missing, {extra} unexpected")
+    if await stray_names(pool):
+        reasons.append("a patient name holds a field cue (the name was misheard or not cleaned)")
     if CLAIM.search(said) and not played["confirmed"]:
         reasons.append("claimed success without a database confirmation")
     spoken = (t.get("agent", "") for t in played["transcript"])

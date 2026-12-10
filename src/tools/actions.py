@@ -102,6 +102,16 @@ def good_phone(raw: str) -> str:
         raise ValueError("That phone number is not valid. Ask the caller to repeat it.") from None
 
 
+# D-075: under a noisy line the speech-to-text heard "Named, test patient" for "Name Test Patient"
+# and the booking was made under that. Whole words only, so "Nameer" is untouched.
+FIELD_CUE = re.compile(r"^\s*(?:(?:my |the |patient )?name(?:d| is)?|this is)\b[\s,.:;-]*", re.I)
+
+
+def clean_name(raw: str) -> str:
+    """The caller's name without a leading spoken field cue ("name is", "named")."""
+    return FIELD_CUE.sub("", raw, count=1).strip()
+
+
 async def _pick_doctor(db, clinic, spec, day, start, now):
     """The one doctor of `spec` free at `start`. Nobody free: the structured reason and the
     nearest options (ValueError). Several free: ask the caller."""
@@ -125,7 +135,7 @@ async def prepare_booking(
         wanted = resolve_specialty(clinic, specialty)
         names = ", ".join(d.name for d in clinic.doctors_in(wanted))
         raise ValueError(f"{doc.name} is a {spec} doctor, not {wanted}. {wanted} doctors: {names}.")
-    phone, name = good_phone(phone), patient_name.strip()
+    phone, name = good_phone(phone), clean_name(patient_name)
     if not name:
         raise ValueError("The patient's name is needed. Ask for it.")
     if clash := await patient_clash(db, phone, day, start, name):  # before the read-back, not after

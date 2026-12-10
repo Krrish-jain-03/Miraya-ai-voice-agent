@@ -46,6 +46,10 @@ logger = logging.getLogger("receptionist")
 # D-059: a filler only for a step still running after this long, and short. Cloud call 2: at 0.4 s
 # it fired on lookups that finished 0.25 s later, and the answer then waited ~2 s for it to end.
 FILLER_DELAY_S = 1.0
+# D-075: a write takes 0.9 to 1.3 s (`tool_s`), so at 1.0 s the filler fired just before the result
+# and the success sentence waited behind "Just a moment." (heard 3.2 to 3.9 s, against about 2.0 s
+# without it). Writes get their own, later threshold; a write slower than this still gets one.
+FILLER_WRITE_DELAY_S = 1.8
 FILLER_CHECK, FILLER_WRITE = "One moment.", "Just a moment."
 BASE_INSTRUCTIONS = (
     "You are a friendly receptionist for a medical clinic, on a phone call. Say one or two short "
@@ -306,14 +310,16 @@ def today_in(clinic: Clinic) -> date:
     return datetime.now(UTC).astimezone(ZoneInfo(clinic.timezone)).date()
 
 
-async def guarded(ctx: RunContext[CallState], fn, filler: str = FILLER_CHECK):
+async def guarded(
+    ctx: RunContext[CallState], fn, filler: str = FILLER_CHECK, delay: float = FILLER_DELAY_S
+):
     """Run fn(pool, clinic) with a spoken filler if it is slow; failures become ToolErrors."""
     try:
         pool, clinic = await ctx.userdata.ready
         # D-064: heard, never in the history: Gemma answered its own "One moment." in the
         # history ("No problem, take your time.") instead of the tool's result.
         say = lambda _step: ctx.session.say(filler, add_to_chat_ctx=False)  # noqa: E731
-        async with ctx.with_filler(say, delay=FILLER_DELAY_S):
+        async with ctx.with_filler(say, delay=delay):
             return await fn(pool, clinic)
     except ValueError as e:  # bad name, date or slot: the message is written by us
         raise ToolError(str(e)) from None
@@ -703,7 +709,7 @@ class Receptionist(Agent):
                 confirmed.append(out.say)
             return out.text
 
-        text = await guarded(ctx, run, filler=FILLER_WRITE)
+        text = await guarded(ctx, run, filler=FILLER_WRITE, delay=FILLER_WRITE_DELAY_S)
         if confirmed:  # D-046: code says it, so the model cannot improvise ("Take your time")
             ctx.session.say(f"{confirmed[0]} {ANYTHING_ELSE}", allow_interruptions=False)
             raise StopResponse()

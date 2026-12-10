@@ -35,7 +35,7 @@ async def open_simulated_call(sim):
 
 async def grade(sim) -> None:
     from db.migrate import connect
-    from evals.run import expected_rows, final_rows
+    from evals.run import expected_rows, final_rows, stray_names
 
     pool, clinic, schema = _RUNS.pop(sim.simulation_job_id)
     try:
@@ -45,6 +45,8 @@ async def grade(sim) -> None:
             if got != want:
                 sim.fail(f"database state differs: {len(want - got)} missing, "
                          f"{len(got - want)} unexpected")  # fmt: skip
+            elif await stray_names(pool):  # D-075: the rows match but a name holds a field cue
+                sim.fail("a patient name holds a field cue (misheard or not cleaned)")
     except Exception as exc:  # a grader that crashed must not pass the run silently
         sim.fail(f"grading crashed: {type(exc).__name__}")
     finally:
