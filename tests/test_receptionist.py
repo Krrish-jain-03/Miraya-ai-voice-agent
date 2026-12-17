@@ -19,6 +19,7 @@ from dbutil import FakePool, seeded_schema
 from dotenv import load_dotenv
 from livekit.agents import Agent, StopResponse, ToolError, llm
 
+from db.seed import SEED_FILE, closed_dates
 from receptionist import (
     BASE_INSTRUCTIONS,
     FILLER_CHECK,
@@ -39,6 +40,7 @@ from receptionist import (
 from tools.clinic import Clinic, Doctor
 from tools.lookup import load_clinic
 
+SEED_CLOSED = closed_dates(json.loads(SEED_FILE.read_text(encoding="utf-8")))
 CLINIC = Clinic(
     1, "Test Clinic", "Asia/Kolkata",
     {"Dr. A": Doctor(1, "Dr. A", "Dental", 300, ("fever", "weakness"), "she/her", "",
@@ -297,12 +299,20 @@ def scenario(db, pool=None, interrupted=False, session=None):
     return build()
 
 
-def open_days(n: int) -> list[str]:
-    """The next n days the clinic is open (not Sunday), starting 3 days from now, as ISO dates.
-    Each test books on its own day, so tests never collide on the shared throwaway schema."""
+def open_days(n: int, closed: frozenset[date] = SEED_CLOSED) -> list[str]:
+    """The next n days the clinic is open (not Sunday, not a seeded closure), starting 3 days
+    from now, as ISO dates. Each test books on its own day, so tests never collide on the shared
+    throwaway schema."""
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    days = [today + timedelta(days=3 + i) for i in range(n + 6)]
-    return [d.isoformat() for d in days if d.weekday() != 6][:n]
+    days = (today + timedelta(days=3 + i) for i in range(366))
+    return [d.isoformat() for d in days if d.weekday() != 6 and d not in closed][:n]
+
+
+def test_open_days_skip_sundays_and_seeded_closures():
+    closed = frozenset(date.fromisoformat(d) for d in open_days(3, frozenset()))
+    days = [date.fromisoformat(d) for d in open_days(6, closed)]
+    assert len(days) == 6 and not closed & set(days)
+    assert all(d.weekday() != 6 for d in days)
 
 
 DAYS = open_days(12)

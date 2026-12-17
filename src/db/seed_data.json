@@ -480,13 +480,7 @@
           ]
         }
       ],
-      "exceptions": [
-        {
-          "doctor": null,
-          "date": "2026-12-25",
-          "reason": "Christmas Day, clinic closed"
-        }
-      ]
+      "exceptions": []
     }
   ]
 }

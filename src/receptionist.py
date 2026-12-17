@@ -214,7 +214,7 @@ PRIMARY_MODEL = "google/gemma-4-31b-it"  # D-043: caches the prompt, no per-minu
 FALLBACK_MODEL = "openai/gpt-oss-120b"  # Groq: used only when Gemma fails before any reply
 
 
-FIRST_TOKEN_LIMIT_S = 4.0  # D-044: Gemma's normal first token is 0.4-1.5 s; one stalled 12.7 s
+FIRST_TOKEN_LIMIT_S = 2.5  # D-077 (was 4.0, D-044): normal 0.4-1.5 s, slowest healthy 1.9 s
 
 
 class _FirstTokenStream(FallbackLLMStream):

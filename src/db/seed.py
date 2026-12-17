@@ -19,6 +19,14 @@ from db.migrate import SAFE_NAME, connect, migrate  # noqa: E402
 SEED_FILE = Path(__file__).with_name("seed_data.json")
 
 
+def closed_dates(data: dict) -> frozenset[date]:
+    """Every date with a closure or a doctor's leave in `data`. Test and evaluation day pickers
+    avoid these, so a holiday in the seed cannot fail a run that depends on the calendar."""
+    return frozenset(
+        date.fromisoformat(e["date"]) for c in data["clinics"] for e in c.get("exceptions", [])
+    )
+
+
 async def load_seed(conn: asyncpg.Connection, data: dict) -> int:
     """Upsert the clinics in `data`. Returns how many clinics were NEW.
 

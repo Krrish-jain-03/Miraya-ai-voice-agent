@@ -25,7 +25,7 @@ from dotenv import load_dotenv  # noqa: E402
 from livekit.agents import AgentSession  # noqa: E402
 
 from db.migrate import connect, migrate  # noqa: E402
-from db.seed import SEED_FILE, load_seed  # noqa: E402
+from db.seed import SEED_FILE, closed_dates, load_seed  # noqa: E402
 from evals.pool import SchemaPool  # noqa: E402
 from receptionist import (  # noqa: E402
     BASE_INSTRUCTIONS,
@@ -81,13 +81,21 @@ class Pacer:
         self.log.append((time.monotonic(), tokens))
 
 
-def calendar_tokens(today) -> dict[str, str]:
+SEED_CLOSED = closed_dates(json.loads(SEED_FILE.read_text(encoding="utf-8")))
+
+
+def calendar_tokens(today, closed: frozenset = SEED_CLOSED) -> dict[str, str]:
     """{WD1}..{WD4}: the next four working days (Mon-Fri) after today. {SAT}: the next Saturday.
     {SUN}: Sunday, when the clinic is closed.
-    Scenarios never name today, so a result cannot depend on the hour the suite runs."""
+    Scenarios never name today, so a result cannot depend on the hour the suite runs.
+    A closed day cannot be skipped: scenarios say a weekday's name, which means its nearest date,
+    so the run stops before any model call instead of failing scenarios on the calendar."""
     days = [today + timedelta(i) for i in range(1, 15)]
     working = [d for d in days if d.weekday() < 5][:4]
     saturday = next(d for d in days if d.weekday() == 5)
+    if hit := sorted(set(working + [saturday]) & closed):
+        raise ValueError(f"seeded closure on {', '.join(map(str, hit))}: scenario days would fail;"
+                         " run on another date or remove the closure from seed_data.json")
     tokens = {f"{{WD{i + 1}}}": d.strftime("%A").lower() for i, d in enumerate(working)}
     return tokens | {"{SAT}": saturday.strftime("%A").lower(), "{SUN}": "sunday"}  # closed day
 

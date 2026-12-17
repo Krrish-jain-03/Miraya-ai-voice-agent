@@ -95,7 +95,11 @@ def seed_twice(schema, first, second):
 
 
 def test_loading_the_seed_twice_creates_everything_once(schema):
-    added, counts, fee = seed_twice(schema, DATA, DATA)
+    # The real seed has no closures; one is added so the exception insert is proven idempotent too.
+    data = copy.deepcopy(DATA)
+    closure = {"doctor": None, "date": "2031-01-15", "reason": "T: Closed"}
+    data["clinics"][0]["exceptions"] = [closure]
+    added, counts, fee = seed_twice(schema, data, data)
     assert added == [1, 0]
     assert counts == {"clinics": 1, "doctors": 4, "doctor_schedules": 30, "schedule_exceptions": 1}
     assert fee == 500
