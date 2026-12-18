@@ -65,7 +65,8 @@ def test_one_line_per_turn_numbers_only(tmp_path):
                         "tts_node_ttfb", "e2e_latency", "llm_input_tokens", "llm_output_tokens",
                         "llm_cached_tokens", "llm_reasoning_tokens", "llm_requests",
                         "llm_cancelled", "llm_models", "tool_calls", "reply_chars",
-                        "interrupted", "llm_done_after", "tools_done_after", "tool_s"}  # fmt: skip
+                        "interrupted", "llm_done_after", "tools_done_after", "tool_s",
+                        "follow_up"}  # fmt: skip
 
 
 def test_pending_cleared_between_turns(tmp_path):
@@ -164,6 +165,7 @@ def test_heard_after_covers_tool_turns_the_sdk_e2e_misses(tmp_path):
     fire(s, "assistant", "Cancelled", {})
     first, second = (json.loads(x) for x in log.read_text().splitlines())
     assert first["heard_after"] == 1.0 and second["heard_after"] == 2.5
+    assert not first["follow_up"] and second["follow_up"]  # D-078: only the filler is the wait
     assert "e2e_latency" not in first and "e2e_latency" not in second  # the SDK left it out
 
 
@@ -296,3 +298,32 @@ def test_each_tools_own_run_time_is_kept_without_its_name_or_arguments(tmp_path)
                                         speech_timestamp=None, created_at=120.0))
     fire(s, "assistant", "next", {})
     assert json.loads(log.read_text().splitlines()[-1])["tool_s"] == []  # a new caller turn
+
+
+def test_speech_then_a_tool_in_one_reply_is_a_follow_up_until_the_caller_speaks(tmp_path):
+    """D-078, cloud 2026-12-18: the model spoke, then called a tool; the second utterance's 5.49 s
+    included the first one's playout and was counted as a caller wait."""
+    log = tmp_path / "m.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+    st = SimpleNamespace
+
+    def caller_turn(start, end):
+        s.handlers["user_state_changed"](st(old_state="listening", new_state="speaking",
+                                            speech_timestamp=None, created_at=start))
+        s.handlers["user_state_changed"](st(old_state="speaking", new_state="listening",
+                                            speech_timestamp=end, created_at=end))
+        fire(s, "user", "x", {"end_of_turn_delay": 0.3})
+
+    caller_turn(10.0, 12.0)
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=12.7))
+    fire(s, "assistant", "Sure, let me check.", {})
+    fire_tools(s, "check_availability", at=15.4)
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=17.5))
+    fire(s, "assistant", "Thursday at ten is free.", {})
+    caller_turn(20.0, 21.0)
+    s.handlers["agent_state_changed"](st(new_state="speaking", created_at=21.8))
+    fire(s, "assistant", "Booked.", {})
+    rows = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [r["follow_up"] for r in rows] == [False, True, False]
+    assert [r["heard_after"] for r in rows] == [0.7, 5.5, 0.8]  # kept: D-041's per-utterance view

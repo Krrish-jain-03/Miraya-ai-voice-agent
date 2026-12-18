@@ -23,3 +23,10 @@ def test_a_typo_stops_the_agent_instead_of_silently_comparing_the_same_thing(mon
     monkeypatch.setenv("NOISE_CANCELLATION", "of")
     with pytest.raises(ValueError, match="NOISE_CANCELLATION"):
         make_room_options()
+
+
+def test_three_early_drafts_per_turn():
+    """D-078: one draft left 22 of 68 plain turns waiting for a redo after the turn ended."""
+    from agent import PREEMPTIVE_DRAFTS
+
+    assert PREEMPTIVE_DRAFTS == 3

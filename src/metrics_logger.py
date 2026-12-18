@@ -75,6 +75,10 @@ def attach_metrics_logger(
     turn = {"tools": 0, "requests": 0, "cancelled": 0}  # counts since the previous reply
     models: list[str] = []  # which LLMs served this turn: shows a Groq -> Gemma fallback (D-037)
     heard = {"user_end": None, "agent_start": None}  # wall-clock seconds (D-041)
+    # D-078: only the first utterance after the caller spoke is their wait (the E2E definition).
+    # A later one (the answer after a filler, or speech then a tool) also includes the earlier
+    # utterance's playout, so it is flagged follow_up and kept out of the E2E percentiles.
+    replied = {"since_caller": False}
     # D-054: a caller who pauses mid-request speaks in several stretches; heard_after starts at
     # the LAST one and hid a 10 s wait. first_end starts at the first stretch since the last reply.
     said = {"first_end": None, "segments": 0}
@@ -87,6 +91,7 @@ def attach_metrics_logger(
     def _on_user_state(ev) -> None:
         if ev.new_state == "speaking":
             heard.update(user_end=None, agent_start=None)  # a new user turn: forget the last one
+            replied["since_caller"] = False
             said["segments"] += 1
             for marks in stages.values():
                 marks.clear()
@@ -151,9 +156,11 @@ def attach_metrics_logger(
                 "tool_calls": turn["tools"],
                 "reply_chars": len(item.text_content or ""),  # a length only, never the words
                 "interrupted": bool(item.interrupted),  # True: the caller heard only part of it
+                "follow_up": replied["since_caller"],
                 **(tags or {}),  # fixed per call, e.g. which STT path (D-049): never caller data
             }
             seen.update(totals)
+            replied["since_caller"] = True
             said.update(first_end=None, segments=0)  # this reply answered everything said so far
             turn.update(tools=0, requests=0, cancelled=0)
             models.clear()

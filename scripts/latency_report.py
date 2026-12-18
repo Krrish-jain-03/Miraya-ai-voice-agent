@@ -60,13 +60,26 @@ def stage_table(rows: list[dict]) -> list[str]:
     return lines
 
 
+def is_follow_up(row: dict) -> bool:
+    """A second utterance in one reply (D-078): its heard_after includes the first one's playout.
+    Rows logged before the flag existed: a reply with no caller timing of its own."""
+    if "follow_up" in row:
+        return row["follow_up"]
+    return "end_of_turn_delay" not in row and "transcription_delay" not in row
+
+
 def pooled_report(rows: list[dict]) -> str:
-    """Every turn of every call pooled, split into plain turns and tool turns (D-077 check)."""
-    plain = [r for r in rows if not r.get("tool_calls")]
-    tool = [r for r in rows if r.get("tool_calls")]
+    """Every turn of every call pooled, split into plain turns and tool turns (D-077 check).
+    P50/P95 use the first reply to each caller turn; follow-ups are shown on their own."""
+    follow = [r for r in rows if is_follow_up(r)]
+    first = [r for r in rows if not is_follow_up(r)]
+    plain = [r for r in first if not r.get("tool_calls")]
+    tool = [r for r in first if r.get("tool_calls")]
     models = Counter(m for r in rows for m in r.get("llm_models", []))
     lines = [f"{len(split_calls(rows))} calls, {len(rows)} turns", ""]
-    for name, group in (("all turns", rows), ("plain turns", plain), ("tool turns", tool)):
+    groups = (("caller turns", first), ("plain turns", plain), ("tool turns", tool),
+              ("follow-up utterances (not in E2E)", follow))  # fmt: skip
+    for name, group in groups:
         lines += [f"### {name} ({len(group)})", "", *stage_table(group), ""]
     lines += [f"- turns per model: {dict(models) or 'none'} (any second model = fallback)"]
     lines += [f"- turns with no model request: {sum(not r.get('llm_models') for r in rows)}"]
