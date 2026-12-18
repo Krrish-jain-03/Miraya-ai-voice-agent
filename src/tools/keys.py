@@ -63,3 +63,15 @@ def idempotency_key(
         normalize_phone(phone),  # "98765 43210" and "+919876543210" -> same key
     ]
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+CALLBACK_TOPICS = ("insurance", "reports", "billing", "medical question", "other")
+
+
+def callback_key(clinic_id: int, topic: str, phone: str, day: date) -> str:
+    """One callback request per phone, topic and clinic-local day: asking twice, or a retry after
+    an unknown outcome, finds the first request instead of queueing a second call (D-081)."""
+    if topic not in CALLBACK_TOPICS:
+        raise ValueError(f"unknown topic: {topic!r}")
+    parts = ["callback", str(clinic_id), topic, day.isoformat(), normalize_phone(phone)]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()

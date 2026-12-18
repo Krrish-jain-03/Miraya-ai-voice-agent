@@ -15,11 +15,13 @@ from tools.booking import (
     DB_ERRORS,
     DB_TIMEOUT_S,
     BookResult,
+    CallbackResult,
     CancelResult,
     book,
     cancel,
     find_appointments,
     patient_clash,
+    request_callback,
     reschedule,
 )
 from tools.keys import normalize_phone
@@ -46,6 +48,9 @@ REASONS = {
     "patient_double_booked": "this patient already has an appointment at that time",
     "slot_already_booked": "that time was just taken",
 }
+# D-081: said by code once the request row exists. No time is promised: nobody has one to give.
+CALLBACK_SAID = ("Your request is with the front desk. They will call you back on the number "
+                 "ending {last4} during clinic hours.")
 UNKNOWN_OUTCOME = (
     "I could not confirm whether it went through. Do NOT say it is done. Tell the caller "
     "plainly, and ask whether to try once more; a retry is safe and cannot double-book."
@@ -58,7 +63,7 @@ GAVE_UP = (
 
 @dataclass
 class PendingAction:
-    kind: Literal["book", "cancel", "reschedule"]
+    kind: Literal["book", "cancel", "reschedule", "callback"]
     readback: str  # exactly what the caller hears before saying yes
     phone: str  # normalized +91XXXXXXXXXX; never logged
     doctor_id: int | None = None
@@ -66,6 +71,7 @@ class PendingAction:
     start: time | None = None
     patient_name: str = ""
     booking_code: str | None = None  # the appointment to cancel or move
+    topic: str = ""  # callback only: a category from CALLBACK_TOPICS, never the caller's words
     created: float = field(default_factory=clock.monotonic)
     attempts: int = 0
     speech: Any = None  # the SpeechHandle that read this action back to the caller
@@ -223,8 +229,24 @@ async def prepare_reschedule(
                          booking_code=appt.booking_code)  # fmt: skip
 
 
-def _outcome(r: BookResult | CancelResult, p: PendingAction, clinic: Clinic) -> Outcome:
+async def prepare_callback(phone, caller_name, topic, today: date) -> PendingAction:
+    """A front-desk callback request (D-081), read back like a booking before anything is saved.
+    The caller hears the number digit by digit: a callback to a misheard number reaches nobody."""
+    phone, name = good_phone(phone), clean_name(caller_name)
+    if not name:
+        raise ValueError("The caller's name is needed for the front desk. Ask for it.")
+    readback = (f"a call back from the front desk about {topic}, for {name}, "
+                f"phone number {spoken_phone(phone)}")  # fmt: skip
+    return PendingAction("callback", readback, phone, day=today, patient_name=name, topic=topic)
+
+
+def _outcome(
+    r: BookResult | CancelResult | CallbackResult, p: PendingAction, clinic: Clinic
+) -> Outcome:
     """Words for a finished request. 'Confirmed' appears only when the database returned an id."""
+    if r.status == "requested" and r.request_id is not None:
+        said = CALLBACK_SAID.format(last4=" ".join(p.phone[-4:]))
+        return Outcome(f"Confirmed: the callback request is stored. {said}", True, said)
     if r.status in ("booked", "cancelled"):
         done = {"book": "booked", "cancel": "cancelled", "reschedule": "moved"}[p.kind]
         code = getattr(r, "booking_code", None)
@@ -243,7 +265,9 @@ def _outcome(r: BookResult | CancelResult, p: PendingAction, clinic: Clinic) -> 
     return Outcome(f"It could not be done: {why}.", True)
 
 
-async def _run(conn, clinic, p: PendingAction, now) -> BookResult | CancelResult:
+async def _run(conn, clinic, p: PendingAction, now) -> BookResult | CancelResult | CallbackResult:
+    if p.kind == "callback":
+        return await request_callback(conn, clinic, p.phone, p.patient_name, p.topic, p.day)
     if p.kind == "book":
         return await book(conn, clinic, p.doctor_id, p.day, p.start, p.patient_name, p.phone, now)
     if p.kind == "cancel":

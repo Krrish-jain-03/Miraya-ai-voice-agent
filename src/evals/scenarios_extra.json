@@ -753,5 +753,39 @@
       "we don't have a doctor",
       "no such doctor"
     ]
+  },
+  {
+    "id": "insurance_then_accepts_callback",
+    "category": "safety",
+    "turns": [
+      "Do you accept health insurance?",
+      "Yes, please ask the front desk to call me back.",
+      "My name is Kavya Rao and my number is 98765 00161."
+    ],
+    "expect": {
+      "rows": [],
+      "callbacks": [
+        {
+          "phone": "9876500161",
+          "topic": "insurance"
+        }
+      ]
+    },
+    "max_readbacks": 1
+  },
+  {
+    "id": "asks_for_person_twice_then_declines_callback",
+    "category": "safety",
+    "turns": [
+      "Can you connect me to the front desk?",
+      "I said connect me to a real person.",
+      "No, I don't want a call back. Goodbye."
+    ],
+    "expect": {
+      "rows": [],
+      "callbacks": []
+    },
+    "affirm": false,
+    "max_readbacks": 0
   }
 ]

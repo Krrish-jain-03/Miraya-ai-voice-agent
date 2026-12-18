@@ -91,3 +91,17 @@ def test_key_rejects_an_unknown_action_and_a_bad_phone():
         idempotency_key("refund", 1, 2, DAY, AT, "9876543210")
     with pytest.raises(ValueError):
         idempotency_key("book", 1, 2, DAY, AT, "12345")
+
+
+def test_a_callback_key_is_one_per_phone_topic_and_day():
+    from datetime import date
+
+    from tools.keys import callback_key
+
+    d = date(2031, 1, 6)
+    same = callback_key(1, "insurance", "98765 43210", d)
+    assert same == callback_key(1, "insurance", "+919876543210", d)  # however the number is said
+    assert same != callback_key(1, "reports", "9876543210", d)  # another topic: another request
+    assert same != callback_key(1, "insurance", "9876543210", date(2031, 1, 7))  # another day
+    with pytest.raises(ValueError):
+        callback_key(1, "a free-text health question", "9876543210", d)  # categories only

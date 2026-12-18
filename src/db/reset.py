@@ -14,7 +14,8 @@ from db.migrate import SAFE_NAME, connect, migrate  # noqa: E402
 from db.seed import SEED_FILE, load_seed  # noqa: E402
 
 TABLES = (  # the old (Sunrise/Miraya v1) names too, so any earlier layout is cleared
-    "idempotency_keys", "appointments", "patients", "schedule_exceptions", "doctor_schedules",
+    "callback_requests", "idempotency_keys", "appointments", "patients", "schedule_exceptions",
+    "doctor_schedules",
     "practitioner_hours", "practitioner_services", "services", "practitioners", "doctors",
     "clinics",
 )  # fmt: skip

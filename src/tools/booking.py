@@ -14,7 +14,7 @@ import asyncpg
 
 from tools.availability import Slot, diagnose
 from tools.clinic import DB_TIMEOUT_S, SLOT_MINUTES, Clinic
-from tools.keys import idempotency_key, normalize_booking_code, normalize_phone
+from tools.keys import callback_key, idempotency_key, normalize_booking_code, normalize_phone
 
 DB_ERRORS = (OSError, asyncpg.PostgresError, asyncpg.InterfaceError)
 CODE_TRIES = 6  # a 4-digit code can collide; pick another and try again
@@ -341,3 +341,44 @@ async def _reschedule(conn, clinic, booking_code, phone, new_day, new_start, doc
     except (asyncpg.UniqueViolationError, asyncpg.CheckViolationError) as e:
         return await _lost_race(conn, clinic, e, key, new_day, new_start, doctor, now)
     return BookResult("booked", new_id, new_code)
+
+
+# ---- callback requests (D-081) ---------------------------------------------------------------
+CALLBACK_SQL = (
+    "INSERT INTO callback_requests (clinic_id, phone, caller_name, topic, idempotency_key)"
+    " VALUES ($1, $2, $3, $4, $5) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id"
+)
+CALLBACK_BY_KEY_SQL = "SELECT id FROM callback_requests WHERE idempotency_key = $1"
+
+
+@dataclass(frozen=True)
+class CallbackResult:
+    status: Literal["requested", "invalid", "error"]
+    request_id: int | None = None
+    reason: str | None = None
+    replayed: bool = False  # True: the same request was already stored (a retry or a repeat)
+
+
+async def request_callback(
+    conn: asyncpg.Connection, clinic: Clinic, phone: str, name: str, topic: str, day: date
+) -> CallbackResult:
+    """Store one callback request for the front desk. Never raises for database trouble: on
+    "error" the outcome is unknown, and the identical retry finds the stored row by its key."""
+    try:
+        phone = normalize_phone(phone)
+        key = callback_key(clinic.id, topic, phone, day)
+    except ValueError:
+        return CallbackResult("invalid", reason="bad_phone")
+    if not name.strip():
+        return CallbackResult("invalid", reason="missing_name")
+    try:
+        new = await conn.fetchval(CALLBACK_SQL, clinic.id, phone, name.strip(), topic, key,
+                                  timeout=DB_TIMEOUT_S)  # fmt: skip
+        if new is not None:
+            return CallbackResult("requested", new)
+        old = await conn.fetchval(CALLBACK_BY_KEY_SQL, key, timeout=DB_TIMEOUT_S)
+    except TimeoutError:
+        return CallbackResult("error", reason="timeout")
+    except DB_ERRORS:
+        return CallbackResult("error", reason="db_error")
+    return CallbackResult("requested", old, replayed=True)

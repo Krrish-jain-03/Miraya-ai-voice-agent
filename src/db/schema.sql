@@ -121,3 +121,20 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER appointments_inside_shift_trg
     BEFORE INSERT OR UPDATE OF doctor_id, appointment_date, slot_start, status ON appointments
     FOR EACH ROW EXECUTE FUNCTION appointments_inside_shift();
+
+-- D-081: a caller who needs a person (insurance, reports, a medical question) leaves a callback
+-- request for the front desk. A topic category only: the caller's own words are never stored
+-- (DPDP Act: a health question is sensitive data). One open request per phone, topic and day.
+CREATE TABLE callback_requests (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    clinic_id       bigint NOT NULL REFERENCES clinics (id),
+    phone           text NOT NULL CHECK (phone ~ '^\+91[6-9][0-9]{9}$'),
+    caller_name     text NOT NULL CHECK (btrim(caller_name) <> ''),
+    topic           text NOT NULL
+                    CHECK (topic IN ('insurance', 'reports', 'billing', 'medical question', 'other')),
+    status          text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
+    idempotency_key text NOT NULL CONSTRAINT callback_requests_idempotency_key_key UNIQUE,
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX callback_requests_open_idx ON callback_requests (clinic_id, created_at)
+    WHERE status = 'open';

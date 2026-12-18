@@ -7,6 +7,7 @@ import re
 from collections.abc import AsyncIterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -92,9 +93,10 @@ BASE_INSTRUCTIONS = (
     "OTHER QUESTIONS: answer from the clinic facts below, find_doctor_for and "
     "check_availability; after a "
     "check, tell the caller the result first. Answer the part you can. For anything else "
-    "(insurance, reports, medical advice) say exactly: 'I don't have that information, but the "
-    "clinic's front desk can help with it. Would you like to book an appointment?' Never offer "
-    "to connect or transfer the caller."
+    "(insurance, reports, billing, medical advice) or a request for a person: say you cannot "
+    "transfer calls and offer a call back from the front desk. If they want one, get their name "
+    "and phone number and call prepare_callback; if not, ask what else you can help with. Never "
+    "repeat the same refusal."
 )
 DOWN_NOTICE = (
     "The scheduling system is unavailable right now. Apologise, say you cannot check, book or "
@@ -682,6 +684,21 @@ class Receptionist(Agent):
                 current_day=parse_day(current_day, today_in(c)) if current_day else None,
                 which=which,
             ),
+        )
+
+    @function_tool
+    async def prepare_callback(
+        self,
+        ctx: RunContext[CallState],
+        caller_name: str,
+        phone: str,
+        topic: Literal["insurance", "reports", "billing", "medical question", "other"],
+    ) -> None:
+        """Step 1 of a front-desk call back the caller accepted; speaks the read-back."""
+        require_heard_phone(ctx, phone)
+        await stage(
+            ctx,
+            lambda p, c: actions.prepare_callback(phone, caller_name, topic, today_in(c)),
         )
 
     @function_tool

@@ -52,6 +52,7 @@ CLINIC = Clinic(
 TOOLS = {
     "find_doctor_for", "check_availability", "find_my_appointments", "prepare_booking",
     "prepare_cancel", "prepare_reschedule", "confirm_pending", "discard_pending", "end_call",
+    "prepare_callback",
 }  # fmt: skip
 
 
@@ -152,14 +153,17 @@ def test_tools_are_registered_with_strict_schemas_within_the_token_budget():
                for f in by_name.values())  # fmt: skip
     # Re-sent on EVERY request against Groq's 8K tokens/minute: about 1000 tokens at this size.
     # D-047 added phone (check_availability) and which (cancel, reschedule): 4200 -> 4500.
-    assert len(json.dumps(schemas)) < 4500
+    # D-081 added prepare_callback (+469, about 120 tokens; Gemma serves >95% from its prompt
+    # cache): 4500 -> 5000.
+    assert len(json.dumps(schemas)) < 5000
 
 
 def test_static_prompt_stays_within_budget_and_holds_no_clinic_data():
     # D-036: about 600 tokens, re-sent on every request; clinic names come from data (rule 9)
     # D-047 added the early-clash sentence: 2900 -> 3000.
     # D-073 added the "no, with nothing new" rule (+128 characters, about 30 tokens): 3000 -> 3150.
-    assert len(BASE_INSTRUCTIONS) < 3150
+    # D-081 replaced the "say exactly" refusal with the call-back offer (+80, about 20): -> 3250.
+    assert len(BASE_INSTRUCTIONS) < 3250
     for word in ("Dental", "Skin", "Hair", "root canal", "PRP"):
         assert word not in BASE_INSTRUCTIONS
 
@@ -933,3 +937,43 @@ def test_a_normal_write_finishes_before_its_filler_can_start():
     slowest_normal_write_s = 1.27
     assert FILLER_WRITE_DELAY_S >= slowest_normal_write_s + 0.3
     assert FILLER_WRITE_DELAY_S > FILLER_DELAY_S
+
+
+def test_a_front_desk_call_back_is_read_back_then_stored_and_said_by_code(db):
+    """D-081: the caller who asked for a person gets a stored request, not a repeated refusal."""
+
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            with pytest.raises(StopResponse):
+                await call(agent, "prepare_callback", ctx, caller_name="Asha Rao",
+                           phone="9123456780", topic="insurance")  # fmt: skip
+            stored_early = await pool.fetchval("SELECT count(*) FROM callback_requests")
+            with pytest.raises(StopResponse):
+                await call(agent, "confirm_pending", ctx)
+            row = await pool.fetchrow("SELECT phone, topic, caller_name FROM callback_requests")
+            return stored_early, row, ctx
+        finally:
+            await pool.close()
+
+    stored_early, row, ctx = asyncio.run(go())
+    (readback, interruptible), (done, _) = ctx.session.said
+    assert stored_early == 0  # nothing is saved before the yes
+    assert readback.startswith("To confirm: a call back from the front desk about insurance")
+    assert "phone number 9 1 2 3 4 5 6 7 8 0" in readback and interruptible
+    assert tuple(row) == ("+919123456780", "insurance", "Asha Rao")
+    assert done.startswith("Your request is with the front desk. They will call you back on the "
+                           "number ending 6 7 8 0")  # fmt: skip
+
+
+def test_a_call_back_to_a_number_the_caller_never_said_is_refused(db):
+    async def go():
+        agent, ctx, pool = await scenario(db)
+        try:
+            await call(agent, "prepare_callback", ctx, caller_name="Asha Rao",
+                       phone="9000000000", topic="other")  # fmt: skip
+        finally:
+            await pool.close()
+
+    with pytest.raises(ToolError, match="not what the caller said"):
+        asyncio.run(go())

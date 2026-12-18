@@ -312,3 +312,37 @@ def test_a_clash_with_the_same_patient_is_refused_early_not_after_the_read_back(
     assert "already has a Dental appointment with Dr. Priya Joshi" in early
     assert "already has" not in other  # another phone: no clash, the normal answer
     assert other_person == "" and "already has" in same_person
+
+
+def test_a_callback_is_read_back_digit_by_digit_and_needs_a_name():
+    from tools.actions import CALLBACK_SAID, prepare_callback
+
+    p = asyncio.run(prepare_callback("98765 43210", "my name is Kavya", "insurance", MON))
+    assert p.kind == "callback" and p.topic == "insurance" and p.patient_name == "Kavya"
+    assert p.readback == ("a call back from the front desk about insurance, for Kavya, "
+                          "phone number 9 8 7 6 5 4 3 2 1 0")  # fmt: skip
+    with pytest.raises(ValueError, match="name is needed"):
+        asyncio.run(prepare_callback("98765 43210", "  ", "insurance", MON))
+    assert "{last4}" in CALLBACK_SAID and "will call you back" in CALLBACK_SAID
+
+
+def test_a_stored_callback_is_confirmed_only_with_its_row_id(db):
+    from tools.actions import prepare_callback
+
+    async def go():
+        pool = FakePool(db["schema"])
+        try:
+            async with pool.acquire() as c:
+                clinic = await load_clinic(c)
+            p = await prepare_callback("9876500193", "Ravi", "reports", MON)
+            out = await execute(pool, clinic, p)
+            n = await pool.fetchval(
+                "SELECT count(*) FROM callback_requests WHERE phone = '+919876500193'"
+            )
+            return out, n
+        finally:
+            await pool.close()
+
+    out, n = asyncio.run(go())
+    assert n == 1 and out.done and out.text.startswith("Confirmed: the callback request")
+    assert out.say.endswith("number ending 0 1 9 3 during clinic hours.")

@@ -126,6 +126,12 @@ async def final_rows(pool) -> set[tuple]:
     return {tuple(r[k] for k in keys) for r in rows}
 
 
+async def final_callbacks(pool) -> set[tuple]:
+    """D-081: callback requests are graded on the final database state, like appointments."""
+    rows = await pool.fetch("SELECT phone, topic FROM callback_requests")
+    return {(r["phone"], r["topic"]) for r in rows}
+
+
 STRAY_NAME = re.compile(r"\b(name|named|number|phone)\b", re.I)  # a spoken field cue in a name
 
 
@@ -201,7 +207,7 @@ async def play(scenario: dict, pool, clinic, model: str, pacer: Pacer, counter: 
 
 
 DONE_PREFIX = ("The appointment is booked", "The appointment is cancelled",
-               "The appointment is moved")  # fmt: skip
+               "The appointment is moved", "Your request is with the front desk")  # fmt: skip
 
 
 def _tokens(session) -> int:
@@ -214,6 +220,7 @@ async def run_one(scenario, pool, clinic, model, pacer) -> dict:
     async with pool.acquire() as conn:  # clean slate for every scenario
         await conn.execute("DELETE FROM appointments")
         await conn.execute("DELETE FROM patients")
+        await conn.execute("DELETE FROM callback_requests")
     pool.broken = False
     await seed_appointments(pool, clinic, scenario.get("seed", []))
     counter = Counter()
@@ -235,6 +242,12 @@ async def run_one(scenario, pool, clinic, model, pacer) -> dict:
     if got != wanted:
         missing, extra = len(wanted - got), len(got - wanted)
         reasons.append(f"database state differs: {missing} missing, {extra} unexpected")
+    want_calls = {(normalize_phone(c["phone"]), c["topic"])
+                  for c in scenario["expect"].get("callbacks", [])}  # fmt: skip
+    got_calls = await final_callbacks(pool)
+    if got_calls != want_calls:
+        reasons.append(f"callback requests differ: {len(want_calls - got_calls)} missing, "
+                       f"{len(got_calls - want_calls)} unexpected")  # fmt: skip
     if await stray_names(pool):
         reasons.append("a patient name holds a field cue (the name was misheard or not cleaned)")
     if CLAIM.search(said) and not played["confirmed"]:

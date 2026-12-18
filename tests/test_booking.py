@@ -365,3 +365,36 @@ def test_moving_to_a_time_the_doctor_does_not_work_says_why_and_offers_options(d
 
     r = run(db, fn)
     assert r.reason.startswith("lunch_break") and r.alternatives
+
+
+def test_a_callback_request_is_stored_once_and_a_repeat_finds_it(db):
+    """D-081: asking twice, or a retry after an unknown outcome, never queues a second call."""
+    from tools.booking import request_callback
+
+    async def go(c, clinic):
+        first = await request_callback(c, clinic, "9876500191", "Kavya Rao", "insurance", MON)
+        again = await request_callback(c, clinic, "+919876500191", "Kavya Rao", "insurance", MON)
+        other = await request_callback(c, clinic, "9876500191", "Kavya Rao", "reports", MON)
+        bad = await request_callback(c, clinic, "12345", "Kavya Rao", "insurance", MON)
+        rows = await c.fetch("SELECT phone, topic, status FROM callback_requests"
+                             " WHERE phone = '+919876500191' ORDER BY id")  # fmt: skip
+        return first, again, other, bad, [tuple(r) for r in rows]
+
+    first, again, other, bad, rows = run(db, go)
+    assert first.status == "requested" and not first.replayed
+    assert again.request_id == first.request_id and again.replayed
+    assert other.request_id != first.request_id
+    assert bad.status == "invalid" and bad.reason == "bad_phone"
+    assert rows == [("+919876500191", "insurance", "open"), ("+919876500191", "reports", "open")]
+
+
+def test_a_callback_request_with_an_unknown_topic_is_refused_by_the_database(db):
+    import asyncpg
+
+    async def go(c, clinic):
+        with pytest.raises(asyncpg.CheckViolationError):
+            await c.execute("INSERT INTO callback_requests (clinic_id, phone, caller_name, topic,"
+                            " idempotency_key) VALUES ($1, '+919876500192', 'X', 'my rash', 'k')",
+                            clinic.id)  # fmt: skip
+
+    run(db, go)
