@@ -5,6 +5,9 @@ row is also logged as `turn_metrics {json}`. Pipe the logs in:
 
     lk agent logs | uv run python scripts/pull_cloud_metrics.py
 
+`lk agent logs` is a live tail and never ends: wait until the saved count stops growing (about
+10-20 s), then press Ctrl+C. Each row is written the moment it is read, so nothing is lost.
+
 Rows already in the file (same ts) are skipped, so pulling twice never double-counts a call.
 Only the JSON after the marker is kept: numbers, no caller words (the logger never writes any).
 """
@@ -50,6 +53,24 @@ def append_new(rows: list[dict], out: Path = OUT) -> int:
     return len(new)
 
 
+def save_stream(lines, out: Path = OUT) -> int:
+    """Save each row as soon as its line arrives: `lk agent logs` never ends, so Ctrl+C is the
+    normal way out, and nothing read before it may be lost. Returns how many rows were added."""
+    added = 0
+    for line in lines:
+        added += append_new(rows_in([line]), out)
+    return added
+
+
 if __name__ == "__main__":
-    added = append_new(rows_in(sys.stdin))
-    print(f"{added} new row(s) -> {OUT}", file=sys.stderr)
+    print("Reading logs; when the count stops growing, press Ctrl+C.", file=sys.stderr)
+    added = 0
+    try:
+        for line in sys.stdin:
+            n = save_stream([line])
+            if n:
+                added += n
+                print(f"{added} new row(s) saved -> {OUT}", file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
+    print(f"done: {added} new row(s) -> {OUT}", file=sys.stderr)

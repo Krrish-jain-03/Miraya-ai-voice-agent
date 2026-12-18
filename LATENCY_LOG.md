@@ -209,3 +209,28 @@ agent runs next to the database.
 - Write (confirm_pending): `tool_s` **1.30 s**, just over the 1.0 s threshold, so "Just a moment." played and the success line was heard at 4.16 s.
 - Non-database tools: `tool_s` 0.003 to 0.004 s. Lookups 0.24 to 0.46 s.
 - Why the write is slow (measured from the PC against the same Neon pooler): one round trip about 68 ms, but every query with parameters cost 2 (134 ms) because the statement cache was off, a transaction adds BEGIN and COMMIT (269 ms for one query), and returning a connection to the pool costs 1 more. A booking is about 17 round trips: about 1.3 s, as measured (D-060).
+
+### Cloud measurement, 2026-12-18 16:49-17:23 (D-075 and D-077 live; 114 rows, 98 caller turns)
+
+`heard_after` = end of the caller's voice to the reply's first audible audio (the project's E2E definition).
+Command: `uv run python scripts/latency_report.py --file metrics_cloud.jsonl --all --since "2026-12-18 02:37"`
+
+| turns | n | P50 | P95 | max |
+|---|---|---|---|---|
+| all caller turns | 98 | **0.94** | **1.99** | 2.45 |
+| plain (no tool) | 71 | 0.90 | 1.73 | 2.45 |
+| tool | 27 | 1.27 | 2.33 | 2.37 |
+| plain, preemptive draft kept (1 request) | 46 | 0.80 | 1.08 | 1.83 |
+| plain, draft redone (2+ requests) | 22 | 1.06 | 1.92 | 1.99 |
+| before: all cloud turns up to 2026-12-17 | 140 | 1.56 | 3.90 | 13.48 |
+
+- Targets (CLAUDE.md): P50 < 0.8 s missed by 0.14 s; P95 < 1.5 s missed by 0.49 s.
+- The raw pooled report shows P95 2.12 / max 5.49 because 2 rows are not caller waits: the model spoke a
+  sentence, then called a tool in the same reply; the second utterance's start was measured from the
+  caller's end of speech, so it includes the first utterance's own playout (about 3 s). Logger bug, to fix.
+- D-077 never fired: 113 of 113 model turns on Gemma, 0 fallbacks, slowest first token 1.25 s. The gain over
+  the earlier baseline is not from D-077 (likely D-075's later write filler and a healthier gateway; the
+  baseline also mixes older deploys), so it is not attributed to any single change.
+- Tail causes: 7 of 98 turns waited the full 1.2 s `max_delay` (heard 1.5-2.45 s; without them P95 1.73 s);
+  22 of 68 plain turns had their preemptive draft discarded and redone (`max_retries` is 1, D-045).
+- `tts_node_ttfb` is bimodal (about 0.30 s and about 0.55-0.61 s); the slow mode goes with longer replies.

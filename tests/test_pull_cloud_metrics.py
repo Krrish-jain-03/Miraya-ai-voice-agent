@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
-from pull_cloud_metrics import append_new, rows_in  # noqa: E402
+from pull_cloud_metrics import append_new, rows_in, save_stream  # noqa: E402
 
 ROW = {"ts": 1.5, "heard_after": 1.9, "stt_path": "inference"}
 LOGS = [
@@ -29,3 +29,18 @@ def test_pulling_the_same_logs_twice_never_double_counts(tmp_path):
 def test_rows_inside_cloud_json_log_records_are_found():
     record = json.dumps({"message": f"turn_metrics {json.dumps(ROW)}", "level": "INFO"})
     assert rows_in([record, '{"message": "starting worker"}', "[1, 2]"]) == [ROW]
+
+
+def test_rows_are_saved_before_the_stream_ends(tmp_path):
+    out = tmp_path / "m.jsonl"
+
+    def endless_tail():  # like `lk agent logs`: rows arrive, then the stream is cut by Ctrl+C
+        yield LOGS[1]
+        assert out.read_text(encoding="utf-8").count("\n") == 1  # already on disk
+        raise KeyboardInterrupt
+
+    try:
+        save_stream(endless_tail(), out)
+    except KeyboardInterrupt:
+        pass
+    assert [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()] == [ROW]
