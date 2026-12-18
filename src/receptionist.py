@@ -474,7 +474,10 @@ async def stage(ctx: RunContext[CallState], make) -> None:
     # can never play AFTER the question "Is that correct?".
     ctx.userdata.pending = pending
     words = f"To confirm: {pending.readback}. Is that correct?"
-    pending.speech = ctx.session.say(words, allow_interruptions=False)
+    # D-080: interruptible. A caller correcting a detail is heard at once instead of talking over
+    # 10-17 s of read-back that then dropped their words. Safety stays in confirm_pending: a
+    # read-back that was cut off is not delivered(), so a yes cannot book what was not heard.
+    pending.speech = ctx.session.say(words, allow_interruptions=True)
     raise StopResponse()
 
 

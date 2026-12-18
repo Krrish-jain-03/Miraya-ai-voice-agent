@@ -37,6 +37,7 @@ logger = logging.getLogger("agent")
 # transcripts land ~0.30 s after speech, so going lower would decide on partial words.
 VAD_SILENCE_S = 0.30
 PREEMPTIVE_DRAFTS = 3  # D-078: early LLM drafts per caller turn (was 1, D-045)
+PREEMPTIVE_TTS = True  # D-079: voice the early draft too; only heard once the turn is confirmed
 load_dotenv()  # reads .env into os.environ; plugins pick up their API keys from there
 
 
@@ -130,7 +131,10 @@ async def entrypoint(ctx: JobContext) -> None:
             # turn is confirmed. D-078: 3 drafts per turn (the SDK default), not 1: with one, a
             # draft made stale by the caller's last words was redone only after the turn ended
             # (22 of 68 plain turns, P95 1.92 s against 1.08 s when the draft was kept).
-            preemptive_generation={"enabled": True, "max_retries": PREEMPTIVE_DRAFTS},
+            # D-079: TTS also starts on the draft (0.3-0.6 s of first-byte time hidden in the
+            # end-of-turn wait). A discarded draft's audio is never played, only paid for.
+            preemptive_generation={"enabled": True, "max_retries": PREEMPTIVE_DRAFTS,
+                                   "preemptive_tts": PREEMPTIVE_TTS},  # fmt: skip
         ),
         # D-036: one retry, not three. A daily-limit 429 never succeeds on retry, and a retry
         # after a read timeout pays for the whole prompt again.

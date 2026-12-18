@@ -764,3 +764,23 @@ Template:
 - **Alternatives rejected:** dropping `heard_after` from follow-ups (loses the filler-to-answer figure used in D-052/D-059); excluding the 2 rows by hand (not repeatable); `preemptive_tts` in the same change (two changes in one measurement cannot be told apart; next, separately); lowering `max_delay` below 1.2 s (D-038: splits phone numbers read in groups).
 - **Why D-045's cap no longer holds:** it guarded Groq's per-minute limits; Gemma on LiveKit Inference is primary and showed no rate limit in 113 turns. A redo after the turn ends costs the caller about 0.3-0.9 s; an extra draft costs one cached-prefix request.
 - **Expected impact, to measure on about 50 cloud turns:** fewer plain turns with 2+ requests after the end of speech; plain P95 from 1.73 s toward 1.1-1.4 s. Watch `llm_requests` per turn and any 429.
+
+## D-079 — The early draft is voiced too (`preemptive_tts`)
+- **Date:** 2026-12-18
+- **Phase:** 4 (latency)
+- **Evidence:** 98 cloud caller turns (LATENCY_LOG.md, 2026-12-18): `tts_node_ttfb` P50 0.37 s, P95 0.61 s, paid after the turn is confirmed on every turn. Plain turns whose draft was kept: heard P50 0.80 s.
+- **Decision:** `PREEMPTIVE_TTS = True` in `preemptive_generation` (LiveKit docs: default False; when False TTS starts only once the turn is confirmed).
+- **Alternatives rejected:** dynamic endpointing (cuts callers off while they read a phone number in groups: a change to what the caller experiences, not only to speed; owner's decision); keeping TTS deferred (leaves the largest remaining fixed cost on plain turns).
+- **Cost:** a discarded draft's audio is paid but never played. From the same calls: 8,872 characters spoken per ~100 turns (about $0.27 at Aura-2's $0.030 per 1,000 characters); worst case waste about 4,400 characters (30% of plain turns redo, up to 2 discarded drafts of about 74 characters), about $0.13 per 100 turns, from Deepgram's one-time credit.
+- **Quality rule (owner, 2026-12-18):** a latency change is acceptable only if what the caller hears and how the call flows stay the same. This one qualifies: audio plays only after the turn is confirmed.
+- **Expected impact, to measure in the next combined run:** plain-turn heard P50 from 0.90 s toward 0.55-0.65 s; tool turns unchanged. Watch for Deepgram concurrency errors in `lk agent logs`.
+
+## D-080 — The read-back can be interrupted (reverses D-021's lock, keeps its receipt)
+- **Date:** 2026-12-18
+- **Phase:** 5 (product quality)
+- **Evidence (owner's 100-turn cloud calls, 2026-12-18):** cutting in during a read-back to correct a detail did nothing: the agent finished 10-12 s of read-back, and the caller's words were lost (the SDK's `discard_audio_if_uninterruptible` defaults to True), so they had to repeat them. D-021 accepted a wait when the read-back took about 8 s; with the phone number read digit by digit it is now 10-17 s (D-072).
+- **Decision:** the read-back is spoken with `allow_interruptions=True`. The delivery receipt is unchanged: `confirm_pending` refuses unless the read-back finished and was not interrupted, so nothing is written that the caller did not hear in full.
+- **Behaviour:** a correction stops the read-back and leads to a new prepare call with the corrected details (scenario `change_time_by_interrupting_readback`). A backchannel ("okay", "uh-huh") still does not interrupt: 0.7 s of speech and at least 2 words are required. A "yes, that's right" said before the end stops it, the receipt refuses the confirm, and the details are read again: accepted, because that caller agreed to details they had not heard.
+- **Alternatives rejected:** keeping the lock with `discard_audio_if_uninterruptible=False` (the caller's words survive, but the agent still talks over them for 10-17 s); dropping the receipt (a yes during a cut-off read-back would book unheard details, against CLAUDE.md rule 4).
+- **Follow-up, not done:** reading the phone number in groups instead of single digits would shorten every read-back by several seconds.
+- **Measurable impact, to verify on the next calls:** read-back interrupted by a correction -> agent silent within about 1 s, corrected read-back follows, no repeated words needed; any re-read loops (the same read-back started 3+ times) count as a regression.

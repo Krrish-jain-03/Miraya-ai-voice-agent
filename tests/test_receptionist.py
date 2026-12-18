@@ -343,7 +343,7 @@ def test_the_booking_flow_is_spoken_by_code_then_confirmed(db):
     (spoken, interruptible), (confirmed, _) = ctx.session.said
     assert spoken == f"To confirm: {pending.readback}. Is that correct?"
     assert "phone number 9 8 7 6 5 4 3 2 1 0" in spoken  # digit by digit, from the stored value
-    assert interruptible is False  # a required disclosure: it cannot be cut off half-way
+    assert interruptible is True  # D-080: a correction is heard at once; delivered() guards yes
     assert wrote_early == 0 and pending.delivered()
     assert confirmed.startswith("The appointment is booked. Your booking code is M R C")
     assert confirmed.endswith("Is there anything else I can help you with?")

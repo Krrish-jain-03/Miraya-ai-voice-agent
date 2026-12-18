@@ -30,3 +30,10 @@ def test_three_early_drafts_per_turn():
     from agent import PREEMPTIVE_DRAFTS
 
     assert PREEMPTIVE_DRAFTS == 3
+
+
+def test_the_early_draft_is_voiced_too():
+    """D-079: TTS first byte (0.3-0.6 s) overlaps the end-of-turn wait on kept drafts."""
+    from agent import PREEMPTIVE_TTS
+
+    assert PREEMPTIVE_TTS is True
