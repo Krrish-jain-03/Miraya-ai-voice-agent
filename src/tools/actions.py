@@ -259,7 +259,8 @@ def _outcome(
         return Outcome("That appointment was already cancelled earlier.", True)
     if r.status == "unavailable":
         why = REASONS.get(r.reason, f"it is not available ({r.reason})")
-        alts = f" Nearest options: {spoken_slots(r.alternatives)}." if r.alternatives else ""
+        options = spoken_slots(r.alternatives, asked=p.day) if r.alternatives else ""
+        alts = f" Nearest options: {options}." if options else ""
         return Outcome(f"It could not be done: {why}. {r.detail}{alts}".replace("  ", " "), True)
     why = REASONS.get(r.reason, "the request was not valid")
     return Outcome(f"It could not be done: {why}.", True)

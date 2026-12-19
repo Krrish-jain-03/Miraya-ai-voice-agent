@@ -810,3 +810,11 @@ Template:
 - **Measured (PC, real Deepgram, 8 replies per case, first audio median / max):** no draft cut 0.33 / 0.34 s; 1 cut 0.44 / 0.53 s (1.39 s median before, 6 samples); 2 cut 0.52 / 1.46 s (7 of 8 reused a connection); 3 cut 0.84 / 1.49 s (4 of 8). Cuts were 0.15 s apart, closer than real drafts. A spare still worked after 4 minutes idle.
 - **Risk:** it replaces the plugin's private `_pool`. `tests/test_tts_pool.py` checks the SDK code it depends on, so an upgrade that changes it fails a test. Each call now holds 3 to 4 Deepgram connections, which count toward the account's concurrency limit.
 - **To verify on the next cloud calls (about 30 turns):** no plain turn with a gap of about 1 s between the model finishing and the first audio (5 of 28 before).
+
+## D-083 — The agent names the day it offers, and understands "Monday the 21st"
+- **Date:** 2026-12-19
+- **Phase:** 5 (evaluation)
+- **Evidence:** full evaluation on Gemma at commit 1e81105: 87 of 88. `correct_time_after_readback` failed 6 of 6 times, because the run was on a Saturday afternoon and the scenario says "saturday at 10 am". The agent answered "that time has already passed" and offered "10:00 AM" again: it meant Monday, but `spoken_slots` named a day only when the options differed from each other, not from the day asked for. With that fixed, the model passed our own words "Monday 21 December" back and `parse_day` rejected them, as it did "monday the 21st".
+- **Decision:** (1) every offered option that is not on the day the caller asked for names its day, also when a slot is taken during booking. (2) `parse_day` accepts a weekday together with its date and checks that they agree; "friday the 21st" when the 21st is a Monday is asked, never guessed. (3) On a Saturday the evaluation runner gives next Saturday as a date.
+- **Alternatives rejected:** reading "Saturday 10 am", said after 10 am on a Saturday, as next Saturday (owner's decision: a caller should get the soonest option, today's remaining times first and then the next open day, not a week's delay); ignoring the weekday when a date is given (hides a caller's slip or a misheard date).
+- **Measured:** full evaluation on this code: 88 of 88 on Gemma, 0 tool errors, 0 rate limits. Full suite 795 passed; ruff clean.

@@ -6,6 +6,7 @@ import pytest
 
 from db.seed import closed_dates
 from evals.run import calendar_tokens
+from tools.lookup import parse_day
 
 FRIDAY = date(2026, 12, 18)  # next working days: Mon 21 .. Thu 24; next Saturday: 19
 
@@ -36,3 +37,10 @@ def test_a_closed_scenario_day_stops_the_run_instead_of_failing_scenarios(closed
 
 def test_a_closure_outside_the_scenario_days_is_harmless():
     assert calendar_tokens(FRIDAY, frozenset({date(2026, 12, 25)}))["{WD4}"] == "thursday"
+
+
+def test_on_a_saturday_the_scenarios_ask_for_next_saturday_by_date():
+    """D-083: "saturday" said on Saturday 2026-12-19 meant that day, already over at 4 pm."""
+    for today in (date(2026, 12, 19), date(2026, 12, 18)):  # a Saturday, and the Friday before
+        day = parse_day(calendar_tokens(today, frozenset())["{SAT}"], today)
+        assert day.weekday() == 5 and day > today

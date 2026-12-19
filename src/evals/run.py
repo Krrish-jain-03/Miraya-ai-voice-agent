@@ -97,7 +97,9 @@ def calendar_tokens(today, closed: frozenset = SEED_CLOSED) -> dict[str, str]:
         raise ValueError(f"seeded closure on {', '.join(map(str, hit))}: scenario days would fail;"
                          " run on another date or remove the closure from seed_data.json")
     tokens = {f"{{WD{i + 1}}}": d.strftime("%A").lower() for i, d in enumerate(working)}
-    return tokens | {"{SAT}": saturday.strftime("%A").lower(), "{SUN}": "sunday"}  # closed day
+    # D-083: on a Saturday the bare name means today, whose hours may be over: say the date instead
+    sat = f"{saturday.day} {saturday:%B}" if today.weekday() == 5 else "saturday"
+    return tokens | {"{SAT}": sat.lower(), "{SUN}": "sunday"}  # closed day
 
 
 def fill(obj, tokens: dict[str, str]):

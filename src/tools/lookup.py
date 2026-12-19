@@ -76,7 +76,8 @@ def parse_day(text: str, today: date) -> date:
 
     Understands 2026-12-15, today, tomorrow, monday, the 15th, 15 december, dec 15th, and
     (D-067) a part of the day ("tomorrow evening"), ordinal words ("the twenty first"), and
-    "monday next week". "next week" alone names no day, so it is asked again.
+    "monday next week", and (D-083) a weekday with its date. "next week" alone names no day,
+    so it is asked again.
     """
     try:
         return date.fromisoformat(text.strip())
@@ -104,8 +105,13 @@ def parse_day(text: str, today: date) -> date:
     ordinal = re.compile(r"\d{1,2}(st|nd|rd|th)?")
     numbers = [int(re.sub(r"\D", "", w)) for w in words if ordinal.fullmatch(w)]
     month = next((MONTHS[w] for w in words if w in MONTHS), None)
-    if len(numbers) == 1 and len(words) == 1 + (month is not None):
-        return _upcoming(today, numbers[0], month)
+    named = [w for w in words if w in WEEKDAYS]  # D-083: "monday the 21st", "monday 21 december"
+    if len(numbers) == 1 and len(named) < 2 and len(words) == 1 + (month is not None) + len(named):
+        day = _upcoming(today, numbers[0], month)
+        if named and day.weekday() != WEEKDAYS[named[0]]:  # never guess which half is wrong
+            raise ValueError(f"{say_date(day)} is not a {named[0].capitalize()}. Ask the caller "
+                             "which day they mean.")  # fmt: skip
+        return day
     raise ValueError(DAY_HELP)
 
 

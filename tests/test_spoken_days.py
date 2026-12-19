@@ -5,11 +5,11 @@ understand that day"; the prompt passes the caller's day words through as said, 
 day ("tomorrow evening") or an ordinal word ("the tenth") must not break the parse.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
-from tools.lookup import DAY_HELP, parse_day
+from tools.lookup import DAY_HELP, parse_day, say_date
 
 TODAY = date(2026, 12, 9)  # a Wednesday
 
@@ -73,3 +73,23 @@ def test_a_day_as_callers_say_it(said, expected):
 def test_a_phrase_that_names_no_single_day_is_asked_again(said):
     with pytest.raises(ValueError, match=DAY_HELP.split(".")[0]):
         parse_day(said, TODAY)
+
+
+WITH_DATE = ["Monday 21 December", "monday the 21st", "Monday, December 21st", "monday 21"]
+
+
+@pytest.mark.parametrize("said", WITH_DATE)
+def test_a_weekday_with_its_date_is_understood(said):
+    """D-083: our own "Monday 21 December", passed back by the model, was "not understood"."""
+    assert parse_day(said, TODAY) == dec(21)
+
+
+def test_a_weekday_that_does_not_match_its_date_is_asked_not_guessed():
+    with pytest.raises(ValueError, match="Monday 21 December is not a Friday. Ask the caller"):
+        parse_day("friday the 21st", TODAY)
+
+
+def test_every_day_the_agent_says_can_be_passed_back():
+    for i in range(30):
+        day = TODAY + timedelta(i)
+        assert parse_day(say_date(day), TODAY) == day

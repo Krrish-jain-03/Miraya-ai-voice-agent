@@ -149,3 +149,14 @@ def test_the_spoken_text_leads_with_the_code_and_always_offers_something(db):
     assert text.startswith("Result: service_unavailable_in_shift.")
     assert "Kumar at 5:00 PM" in text.replace("Dr. Varun ", "") or "5:00 PM" in text
     assert "Offer these" in text
+
+
+def test_options_on_another_day_name_that_day(db):
+    """D-083, eval 2026-12-19: "Saturday 10 am" had passed and the reply offered "10:00 AM" again;
+    it meant Monday, but the day was named only when the options differed among themselves."""
+    av = ask(db, jan(2), time(9, 0), "Dental")  # earlier today
+    other_days = [s for s in av.alternatives if s.day != jan(2)]
+    closed = ask(db, SUN, time(11, 0), "Dental").text()
+    assert "on Monday 13 January" in closed and "PM;" not in closed.replace("January;", "")
+    assert av.text().count(" on ") == len(other_days)
+    assert " on " not in ask(db, MON, specialty="Dental").text()  # the asked day is not repeated

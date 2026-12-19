@@ -89,16 +89,17 @@ class Availability:
         shown = self.slots if self.ok else self.alternatives
         if shown:
             label = "Free times" if self.ok else "Nearest options"
-            out.append(f"{label}: {spoken_slots(shown)}.")
+            out.append(f"{label}: {spoken_slots(shown, asked=self.day)}.")
         if not self.ok:
             out.append("Offer these; do not ask for a time that is not available.")
         return " ".join(out)
 
 
-def spoken_slots(slots, limit: int = MAX_OFFERED) -> str:
-    """At most `limit` slots spread across the list, as words. A different day is named."""
+def spoken_slots(slots, limit: int = MAX_OFFERED, asked: date | None = None) -> str:
+    """At most `limit` slots spread across the list, as words. A day other than the
+    one asked for is named (D-083), else "10 am" on another day sounds like the refused one."""
     picks = slots[:: max(1, len(slots) // limit)][:limit]
-    first = picks[0].day
+    first = asked or picks[0].day
     return "; ".join(
         f"{s.doctor} at {say_time(s.start)}" + (f" on {say_date(s.day)}" if s.day != first else "")
         for s in picks
