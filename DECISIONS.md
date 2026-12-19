@@ -764,6 +764,7 @@ Template:
 - **Alternatives rejected:** dropping `heard_after` from follow-ups (loses the filler-to-answer figure used in D-052/D-059); excluding the 2 rows by hand (not repeatable); `preemptive_tts` in the same change (two changes in one measurement cannot be told apart; next, separately); lowering `max_delay` below 1.2 s (D-038: splits phone numbers read in groups).
 - **Why D-045's cap no longer holds:** it guarded Groq's per-minute limits; Gemma on LiveKit Inference is primary and showed no rate limit in 113 turns. A redo after the turn ends costs the caller about 0.3-0.9 s; an extra draft costs one cached-prefix request.
 - **Expected impact, to measure on about 50 cloud turns:** fewer plain turns with 2+ requests after the end of speech; plain P95 from 1.73 s toward 1.1-1.4 s. Watch `llm_requests` per turn and any 429.
+- **Measured (cloud, 2026-12-19, 38 plain turns):** plain P50 0.89 -> 0.75 s, P95 1.83 -> 1.68 s; the predicted 1.1-1.4 s P95 was not reached. Measured together with D-079, so not split between the two.
 
 ## D-079 — The early draft is voiced too (`preemptive_tts`)
 - **Date:** 2026-12-18
@@ -774,6 +775,7 @@ Template:
 - **Cost:** a discarded draft's audio is paid but never played. From the same calls: 8,872 characters spoken per ~100 turns (about $0.27 at Aura-2's $0.030 per 1,000 characters); worst case waste about 4,400 characters (30% of plain turns redo, up to 2 discarded drafts of about 74 characters), about $0.13 per 100 turns, from Deepgram's one-time credit.
 - **Quality rule (owner, 2026-12-18):** a latency change is acceptable only if what the caller hears and how the call flows stay the same. This one qualifies: audio plays only after the turn is confirmed.
 - **Expected impact, to measure in the next combined run:** plain-turn heard P50 from 0.90 s toward 0.55-0.65 s; tool turns unchanged. Watch for Deepgram concurrency errors in `lk agent logs`.
+- **Measured (cloud, 2026-12-19):** the predicted P50 of 0.55-0.65 s was not reached (0.75 s), and it has a side effect: a discarded voiced draft drops the Deepgram connection, and the real reply waits about 0.85 s for a new one (D-082).
 
 ## D-080 — The read-back can be interrupted (reverses D-021's lock, keeps its receipt)
 - **Date:** 2026-12-18
@@ -784,6 +786,7 @@ Template:
 - **Alternatives rejected:** keeping the lock with `discard_audio_if_uninterruptible=False` (the caller's words survive, but the agent still talks over them for 10-17 s); dropping the receipt (a yes during a cut-off read-back would book unheard details, against CLAUDE.md rule 4).
 - **Follow-up, not done:** reading the phone number in groups instead of single digits would shorten every read-back by several seconds.
 - **Measurable impact, to verify on the next calls:** read-back interrupted by a correction -> agent silent within about 1 s, corrected read-back follows, no repeated words needed; any re-read loops (the same read-back started 3+ times) count as a regression.
+- **Measured (cloud, 2026-12-19):** the receipt held: 3 confirms were refused after a cut-off read-back, and all 4 writes followed a read-back played in full. Several read-backs per booking were needed (2 to 4 starts). The logs carry no caller words, but the owner confirmed they were deliberate test interruptions, not re-read loops. "Okay" during a read-back did not stop it.
 
 ## D-081 — A caller who needs a person gets a stored front-desk call back, not a repeated refusal
 - **Date:** 2026-12-18
@@ -793,3 +796,17 @@ Template:
 - **Alternatives rejected:** "the front desk will connect with you soon" with nothing stored (a promise no one keeps: the same fault as claiming an unwritten booking, CLAUDE.md rule 3); an excuse such as "the front desk is busy" (untrue); reading out a front-desk number (none exists, and an invented Indian number may be a real stranger's); a live transfer (needs a phone leg: Phase 6 SIP, with this request as its fallback when no one answers); storing the caller's question (DPDP Act: a health question is sensitive; a category is enough to route the call back).
 - **Cost:** prompt +80 characters (budget 3150 -> 3250); tool schemas +469 characters, about 120 tokens per request, mostly served from Gemma's prompt cache (budget 4500 -> 5000). The table was added to the live `public` schema by its own `CREATE TABLE` (additive; no existing table touched).
 - **Measured:** Gemma text evals 10/10: the 2 new scenarios (`insurance_then_accepts_callback`: one read-back, one stored row; `asks_for_person_twice_then_declines_callback`: the second refusal was reworded, nothing stored, call ended), the 2 earlier front-desk scenarios, 3 read-back correction scenarios (also the D-080 regression check) and 3 bookings. Targeted pytest 134 passed.
+- **Measured (cloud, 2026-12-19):** one request stored through the voice path (topic other), success line heard 1.10 s after the yes. A second request for a person got a reworded answer (owner's check).
+
+## D-082 — Interrupted replies keep their timing; phone numbers stay digit by digit; spare TTS connections
+- **Date:** 2026-12-19
+- **Phase:** 4 (latency)
+- **Evidence:** 5 cloud calls, 70 caller turns (LATENCY_LOG.md).
+- **Decision (1), logger:** when the caller talks over a reply, its timing is saved before their new speech resets it, and the reply after an interruption is a caller wait, not a follow-up. Before this, interrupted replies were missing from P50/P95, and D-080 makes interruptions normal.
+- **Decision (2), phone numbers (the owner was told and raised no objection):** keep single digits. D-080 assumed that groups save "several seconds". Measured on the live voice (aura-2-asteria, 12 samples per format): 4.44 s now, 3.84 s for "98765, 43210", with overlapping ranges (2.80-4.96 against 2.48-4.56 s). Groups of 3-3-4 were voiced as "nine hundred eighty seven".
+- **Finding:** the SDK's connection pool drops a Deepgram WebSocket when its stream is cancelled, and the next reply reconnects first. Reproduced on the PC, 6 samples each: first audio 0.31 s normally, 1.39 s after a cancelled draft. `tts_node_ttfb` does not show it, because it starts after the connection is open. D-079 cancels a stream for each discarded draft; any interruption of a reply still being synthesised does the same.
+- **Decision (3), approved by the owner:** `src/tts_pool.py` (`SpareTTS`) keeps 3 open Deepgram connections, one per early draft, and refills them in the background and in parallel as soon as one is dropped.
+- **Alternatives rejected:** `PREEMPTIVE_TTS = False` (one line, but loses D-079's gain on turns that wait the full 1.2 s, and leaves replies after an interruption slow); refilling one at a time (2 drafts cut within 0.3 s outran it: 3 of 8 replies still reconnected).
+- **Measured (PC, real Deepgram, 8 replies per case, first audio median / max):** no draft cut 0.33 / 0.34 s; 1 cut 0.44 / 0.53 s (1.39 s median before, 6 samples); 2 cut 0.52 / 1.46 s (7 of 8 reused a connection); 3 cut 0.84 / 1.49 s (4 of 8). Cuts were 0.15 s apart, closer than real drafts. A spare still worked after 4 minutes idle.
+- **Risk:** it replaces the plugin's private `_pool`. `tests/test_tts_pool.py` checks the SDK code it depends on, so an upgrade that changes it fails a test. Each call now holds 3 to 4 Deepgram connections, which count toward the account's concurrency limit.
+- **To verify on the next cloud calls (about 30 turns):** no plain turn with a gap of about 1 s between the model finishing and the first audio (5 of 28 before).

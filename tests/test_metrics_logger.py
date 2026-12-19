@@ -327,3 +327,35 @@ def test_speech_then_a_tool_in_one_reply_is_a_follow_up_until_the_caller_speaks(
     rows = [json.loads(x) for x in log.read_text().splitlines()]
     assert [r["follow_up"] for r in rows] == [False, True, False]
     assert [r["heard_after"] for r in rows] == [0.7, 5.5, 0.8]  # kept: D-041's per-utterance view
+
+
+def test_a_reply_the_caller_talks_over_keeps_its_timing_and_the_next_one_is_a_real_wait(tmp_path):
+    """D-082: 16 of 66 caller turns had no heard_after (12-19 calls), because the caller's new
+    speech wiped it first; the reply after an interruption was then filed as a follow-up."""
+    log = tmp_path / "metrics.jsonl"
+    s = FakeSession()
+    attach_metrics_logger(s, log)
+
+    def user(new, at):
+        old = "listening" if new == "speaking" else "speaking"
+        s.handlers["user_state_changed"](
+            SimpleNamespace(old_state=old, new_state=new, created_at=at, speech_timestamp=None)
+        )
+
+    def agent(new, at):
+        s.handlers["agent_state_changed"](SimpleNamespace(new_state=new, created_at=at))
+
+    user("speaking", 1.0), user("listening", 10.0), agent("speaking", 11.5)
+    user("speaking", 14.0)  # the caller cuts in on the read-back
+    fire(s, "assistant", "to confirm", {})
+    agent("listening", 14.8)
+    user("listening", 16.0), agent("speaking", 16.9)
+    fire(s, "assistant", "corrected read-back", {})
+    agent("listening", 25.0)
+    user("speaking", 26.0), user("listening", 27.0), agent("speaking", 27.5)
+    fire(s, "assistant", "booked", {})
+
+    rows = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [r["heard_after"] for r in rows] == [1.5, 0.9, 0.5]
+    assert [r["heard_after_first"] for r in rows] == [1.5, 0.9, 0.5]
+    assert [r["follow_up"] for r in rows] == [False, False, False]

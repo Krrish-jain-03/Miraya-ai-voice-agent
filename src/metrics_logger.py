@@ -85,11 +85,29 @@ def attach_metrics_logger(
     # D-052: where a tool turn's time goes. Kept for the whole caller turn (not reset per reply),
     # so the read-back's row shows every stage: tool call written -> tools done -> first audio.
     stages: dict[str, list[float]] = {"llm_end": [], "tools_end": [], "tool_s": []}
+    # D-082: the timing of a reply the caller is talking over, kept until its row is written (the
+    # SDK adds the item only once the reply stops). Without it every interrupted reply had none.
+    talked_over: dict = {}
+    speaking = {"agent": False}
     path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _timing() -> dict:
+        """When this utterance was heard, and the stages before it."""
+        return {
+            **_heard_after(heard),
+            **_since_first(said, heard),
+            "llm_done_after": _after(heard["user_end"], stages["llm_end"]),
+            "tools_done_after": _after(heard["user_end"], stages["tools_end"]),
+            "tool_s": list(stages["tool_s"]),
+            "follow_up": replied["since_caller"],
+        }
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
         if ev.new_state == "speaking":
+            if speaking["agent"] and not talked_over:
+                talked_over.update(_timing())
+                said.update(first_end=None, segments=0)  # what follows is a new caller turn
             heard.update(user_end=None, agent_start=None)  # a new user turn: forget the last one
             replied["since_caller"] = False
             said["segments"] += 1
@@ -105,7 +123,9 @@ def attach_metrics_logger(
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev) -> None:
+        speaking["agent"] = ev.new_state == "speaking"
         if ev.new_state == "speaking":
+            talked_over.clear()  # a new utterance: the old one's timing is not its own
             heard["agent_start"] = ev.created_at  # the first audible audio of this utterance
 
     @session.on("function_tools_executed")
@@ -144,11 +164,7 @@ def attach_metrics_logger(
                 "ts": round(time.time(), 3),
                 **pending,
                 **pick(item.metrics, AGENT_FIELDS),
-                **_heard_after(heard),
-                **_since_first(said, heard),
-                "llm_done_after": _after(heard["user_end"], stages["llm_end"]),
-                "tools_done_after": _after(heard["user_end"], stages["tools_end"]),
-                "tool_s": list(stages["tool_s"]),
+                **(talked_over or _timing()),
                 **{name: totals[f] - seen[f] for f, name in USAGE_FIELDS.items()},
                 "llm_requests": turn["requests"],
                 "llm_cancelled": turn["cancelled"],
@@ -156,12 +172,14 @@ def attach_metrics_logger(
                 "tool_calls": turn["tools"],
                 "reply_chars": len(item.text_content or ""),  # a length only, never the words
                 "interrupted": bool(item.interrupted),  # True: the caller heard only part of it
-                "follow_up": replied["since_caller"],
                 **(tags or {}),  # fixed per call, e.g. which STT path (D-049): never caller data
             }
             seen.update(totals)
-            replied["since_caller"] = True
-            said.update(first_end=None, segments=0)  # this reply answered everything said so far
+            if not talked_over:  # else the caller has already spoken again: that wait is open
+                replied["since_caller"] = True
+                said.update(first_end=None, segments=0)  # this answered everything said so far
+            talked_over.clear()
+            speaking["agent"] = False  # this utterance is on record; later speech is a new turn
             turn.update(tools=0, requests=0, cancelled=0)
             models.clear()
             pending.clear()

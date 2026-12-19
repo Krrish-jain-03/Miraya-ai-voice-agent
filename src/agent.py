@@ -30,6 +30,7 @@ from receptionist import (
     make_session_llm,
     open_call,
 )
+from tts_pool import SpareTTS
 
 logger = logging.getLogger("agent")
 # D-065: the turn detector starts only when the VAD declares the speech over, after this much
@@ -67,7 +68,7 @@ def make_tts():
     path = _path("TTS_PATH", "plugin")
     if path == "inference":
         return inference.TTS("deepgram/aura-2", voice="asteria", language="en"), path
-    return deepgram.TTS(model="aura-2-asteria-en"), path
+    return SpareTTS(model="aura-2-asteria-en"), path  # D-082: spare open connections
 
 
 def make_stt():

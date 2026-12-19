@@ -234,3 +234,20 @@ Command: `uv run python scripts/latency_report.py --file metrics_cloud.jsonl --a
 - Tail causes: 7 of 98 turns waited the full 1.2 s `max_delay` (heard 1.5-2.45 s; without them P95 1.73 s);
   22 of 68 plain turns had their preemptive draft discarded and redone (`max_retries` is 1, D-045).
 - `tts_node_ttfb` is bimodal (about 0.30 s and about 0.55-0.61 s); the slow mode goes with longer replies.
+
+### Cloud measurement, 2026-12-19 15:28-15:49 (D-078 to D-081 live; 5 calls, 76 rows, 70 caller turns)
+
+These calls deliberately included more read-backs and interruptions than the 12-18 run, so "all turns" is not like for like; compare by turn type. Missing `heard_after` values are filled from the SDK's `e2e_latency` (equal to within 1 ms at the median, 121 turns), in both columns. 7 interrupted tool turns have neither value and are missing.
+
+| turns | 12-18: n, P50 / P95 / max | 12-19: n, P50 / P95 / max |
+|---|---|---|
+| all caller turns | 103, 0.94 / 1.99 / 2.45 | 63, **1.10** / **2.08** / 2.66 |
+| plain (no tool) | 75, 0.89 / 1.83 / 2.45 | 38, 0.75 / 1.68 / 2.37 |
+| tool | 28, 1.27 / 2.33 / 2.37 | 25, 1.37 / 2.60 / 2.66 |
+
+- Targets (P50 < 0.8 s, P95 < 1.5 s): both still missed over all turns. Plain turns alone meet the P50.
+- **D-079 side effect:** 5 of 28 plain turns waited 0.9-1.3 s between the model finishing and the first audio (normal: 0.3 s), every one with 2+ model requests. Cause reproduced on the PC, see D-082.
+- D-079's gain shows only on turns that waited the full 1.2 s cap: 3 of them were heard 0.01 s after the turn ended. On other turns the draft finishes at about the same time as the turn, so the 0.3 s first-byte time stays.
+- D-075 prediction (success line about 2.0 s after "yes"): met. 4 writes heard at 1.10, 1.37, 1.48 and 2.05 s, no filler.
+- Logger faults found (D-082): replies the caller talked over had no timing, and the reply after an interruption was filed as a follow-up (4 rows, counted above as the caller waits they are).
+- 0 fallbacks: every model turn on Gemma.
