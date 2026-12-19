@@ -251,3 +251,19 @@ These calls deliberately included more read-backs and interruptions than the 12-
 - D-075 prediction (success line about 2.0 s after "yes"): met. 4 writes heard at 1.10, 1.37, 1.48 and 2.05 s, no filler.
 - Logger faults found (D-082): replies the caller talked over had no timing, and the reply after an interruption was filed as a follow-up (4 rows, counted above as the caller waits they are).
 - 0 fallbacks: every model turn on Gemma.
+
+### Cloud measurement, 2026-12-19 18:11-18:18 (D-082 and D-083 live; 34 caller turns)
+
+| turns | n | P50 | P95 | max |
+|---|---|---|---|---|
+| all caller turns | 34 | **0.89** | **2.22** | 3.46 |
+| plain (no tool) | 18 | 0.72 | 1.38 | 1.50 |
+| tool | 16 | 1.44 | 2.58 | 3.46 |
+
+- **D-082 works on live calls:** no plain turn had a gap of about 1 s between the model finishing and the first audio (0 of 18; 5 of 28 before). Largest gap 0.56 s. 4 of the 18 had a discarded or second draft, so the sample is small.
+- The logger fix works: all 34 turns have a timing, including 6 interrupted replies.
+- All 7 turns of 1.5 s or more were tool turns. The 3 slowest waited 1.2 to 2.0 s for the end of the turn; two went past the 1.2 s cap, and the log shows 2 late transcripts in this run (not matched to turns).
+
+### Final latency statement (last 3 cloud runs, 2026-12-18 to 19, 200 timed turns)
+
+P50 **0.94 s** (target 0.8 s: missed). P95 **2.08 s** (target 1.5 s: missed). 35% of turns were under 0.8 s and 80% under 1.5 s. Plain turns 0.85 / 1.74 s (n 131), tool turns 1.32 / 2.58 s (n 69). The runs used three versions; 8 interrupted tool turns have no timing. Of the 39 turns of 1.5 s or more, 24 were tool turns.
