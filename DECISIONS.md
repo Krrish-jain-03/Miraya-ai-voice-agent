@@ -888,3 +888,11 @@ Template:
 - **Also:** model errors are marked recoverable. The SDK closes a session after its 4th model error, and one turn can fail four times (three drafts and the reply).
 - **Alternatives rejected:** a third language model (one more key and limit to watch; possible later); ending the call at the first failure (Groq's per-minute limit clears in seconds).
 - **Verified:** 3 new tests, and one real call with both models refusing: apology, then the goodbye, then the call closed.
+
+## D-092 — The voice uses our Deepgram key first, LiveKit Inference as the backup (reverses the order in D-090)
+- **Date:** 2026-12-20
+- **Phase:** 5 (reliability; owner's decision)
+- **Decision:** `TTS_PATH` defaults to `plugin` again, now with the same voice through LiveKit Inference as its backup. Speech to text stays LiveKit first, Deepgram second (faster transcripts, D-051).
+- **Why:** voice is about three quarters of the LiveKit cost of a call. Off the monthly credit, that credit covers roughly 400 minutes of calls instead of roughly 100. This is also the road every live call has used.
+- **Cost:** the one-time Deepgram credit is spent on every call again, so its balance has to be watched. While the LiveKit credit is used up, the voice has no working backup.
+- **Not verified:** the switch from Deepgram to LiveKit in a real call. The opposite switch was seen working (D-090), through the same adapter.

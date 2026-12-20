@@ -33,8 +33,8 @@ Miraya stops waiting and sends the same conversation to the backup model, Groq g
 not have to repeat anything: the backup sees everything said so far and uses the same tools and the same
 safety checks. It then stays for the rest of that call, so the caller never hears two models taking turns,
 and the next call starts on Gemma again. Speech to text and the voice have backups too: the same
-Deepgram models, reached directly instead of through LiveKit. If both language models fail,
-Miraya apologises instead of staying silent.
+Deepgram models, reached by a second route. If both language models fail, Miraya apologises instead of
+staying silent.
 
 **Callers who need a person (D-081)** get a stored call-back request instead of a repeated refusal: name,
 phone number and a topic category (never the caller's question). The front desk lists them with

@@ -79,16 +79,15 @@ def _path(var: str, default: str) -> str:
 
 
 def make_tts():
-    """Aura-2 Asteria through LiveKit Inference, then the same voice with our own Deepgram key if
-    that fails (D-090: the owner's key is a backup only). TTS_PATH=plugin uses only the second
-    road. Returns (tts, path)."""
-    path = _path("TTS_PATH", "inference")
+    """Aura-2 Asteria with our own Deepgram key, then the same voice through LiveKit Inference if
+    that fails (D-092: the voice is the costliest part of a call, so it stays off the monthly
+    credit). TTS_PATH=inference swaps the two. Returns (tts, the road tried first)."""
+    path = _path("TTS_PATH", "plugin")
     direct = SpareTTS(model="aura-2-asteria-en")  # D-082: spare open connections
-    if path == "plugin":
-        return direct, path
-    main = SpareInferenceTTS("deepgram/aura-2", voice="asteria", language="en",
-                             sample_rate=direct.sample_rate)  # fmt: skip
-    return TwoRoadTTS([main, direct], max_retry_per_tts=0), path
+    livekit = SpareInferenceTTS("deepgram/aura-2", voice="asteria", language="en",
+                                sample_rate=direct.sample_rate)  # fmt: skip
+    roads = [direct, livekit] if path == "plugin" else [livekit, direct]
+    return TwoRoadTTS(roads, max_retry_per_tts=0), path
 
 
 def make_stt():
