@@ -72,7 +72,7 @@ Every number below comes from a run recorded in [DECISIONS.md](DECISIONS.md) (de
 
 | Check | Result |
 |---|---|
-| **Full evaluation on the current code, 88 scenarios**, Gemma | **88 of 88** [D-083]. The run just before it scored 87 of 88: the miss exposed two real date bugs, now fixed, and that scenario now names the date when run on a Saturday |
+| **Full evaluation of v1.0, 88 scenarios**, Gemma | **88 of 88** [D-083]. The run just before it scored 87 of 88: the miss exposed two real date bugs, now fixed, and that scenario now names the date when run on a Saturday |
 | Earlier: 56 scenarios (booking, correction, conflict, cancel, reschedule, safety, info, failure), 4 independent runs | **224 of 224** scenario runs passed [D-068, D-069] |
 | 30 extra scenarios added later for gaps (double "yes", two patients on one phone, closing time, prompt injection, database down at confirm, ...) | First run 22/25 of the first 25; the 3 misses were scenario wording, not the agent, and passed after the scripts were fixed. Scripts changed after seeing results, so treat 22/25 as the unseen figure [D-069] |
 | LiveKit's own simulator (`lk agent simulate text`), 18-scenario subset, database state as verdict | 18/18 [D-070] |

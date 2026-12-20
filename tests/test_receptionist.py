@@ -663,7 +663,7 @@ def test_double_and_triple_digits_spoken_by_the_caller_count():
 
 
 def hang_up_ctx(heard, pending=None, agent_said=None):
-    state = SimpleNamespace(pending=pending)
+    state = CallState(ready=None, pending=pending)
     ctx = StubCtx(state, session=StubSession(heard=heard))
     if agent_said is not None:  # what the agent said just before the caller's words
         said = SimpleNamespace(type="message", role="assistant", text_content=agent_said)
@@ -977,3 +977,152 @@ def test_a_call_back_to_a_number_the_caller_never_said_is_refused(db):
 
     with pytest.raises(ToolError, match="not what the caller said"):
         asyncio.run(go())
+
+
+# ---- D-086: no request dropped in silence, no endless read-back --------------------------------
+
+WIFE = {"patient_name": "Meera Rao", "at_time": "11:15"}
+
+
+def on_a_call(db, steps, **kwargs):
+    """Runs steps(agent, ctx) on a fresh call; returns (what code said, state, patients booked)."""
+
+    async def go():
+        agent, ctx, pool = await scenario(db, **kwargs)
+        try:
+            async with pool.acquire() as c:
+                await c.execute("DELETE FROM appointments")
+                await c.execute("DELETE FROM patients")
+            await steps(agent, ctx)
+            rows = await pool.fetch(
+                "SELECT p.name FROM appointments a JOIN patients p ON p.id = a.patient_id"
+                " WHERE a.status = 'booked' ORDER BY a.slot_start"
+            )
+            return [t for t, _ in ctx.session.said], ctx.userdata, [r["name"] for r in rows]
+        finally:
+            await pool.close()
+
+    return asyncio.run(go())
+
+
+async def stops(agent, name, ctx, **kwargs):
+    with pytest.raises(StopResponse):
+        await call(agent, name, ctx, **kwargs)
+
+
+def test_a_second_request_waits_until_the_first_is_answered_and_both_get_booked(db):
+    async def steps(agent, ctx):
+        await prepare(agent, ctx, **BOOKING)
+        await prepare(agent, ctx, **BOOKING | WIFE)
+        await stops(agent, "confirm_pending", ctx)
+        assert ctx.session.said[-2][1] is False  # "booked" cannot be talked over
+        await stops(agent, "confirm_pending", ctx)
+
+    said, state, booked = on_a_call(db, steps)
+    assert said[1].startswith("Before that, your first request is not saved yet. To confirm:")
+    assert "Asha Rao" in said[1] and said[2].startswith("The appointment is booked")
+    assert said[3].startswith("Now your other request. To confirm:") and "Meera Rao" in said[3]
+    assert booked == ["Asha Rao", "Meera Rao"] and state.queued is state.pending is None
+
+
+def test_declining_the_first_request_moves_on_to_the_second(db):
+    async def steps(agent, ctx):
+        await prepare(agent, ctx, **BOOKING)
+        await prepare(agent, ctx, **BOOKING | WIFE)
+        await stops(agent, "discard_pending", ctx)
+        await stops(agent, "confirm_pending", ctx)
+
+    said, _, booked = on_a_call(db, steps)
+    assert said[2].startswith("Your first request was not saved. To confirm:")
+    assert booked == ["Meera Rao"]
+
+
+def test_asking_for_the_second_again_replaces_the_first_and_says_so(db):
+    async def steps(agent, ctx):
+        await prepare(agent, ctx, **BOOKING)
+        for _ in range(2):
+            await prepare(agent, ctx, **BOOKING | WIFE)
+
+    said, state, booked = on_a_call(db, steps)
+    assert said[2].startswith("Your first request was not saved. To confirm:")
+    assert state.pending.patient_name == "Meera Rao" and state.queued is None and booked == []
+
+
+def test_a_second_request_that_is_not_possible_still_mentions_the_first(db):
+    async def steps(agent, ctx):
+        await prepare(agent, ctx, **BOOKING)
+        with pytest.raises(ToolError, match="their first request was not saved"):
+            await call(agent, "prepare_booking", ctx, **BOOKING | WIFE | {"at_time": "23:00"})
+
+    assert on_a_call(db, steps)[1].pending is None
+
+
+@pytest.mark.parametrize("change", [{"patient_name": "Asha Roy"}, {"at_time": "11:15"}])
+def test_a_corrected_name_or_time_replaces_the_request_at_once(db, change):
+    async def steps(agent, ctx):
+        await prepare(agent, ctx, **BOOKING)
+        await prepare(agent, ctx, **BOOKING | change)
+
+    said, state, _ = on_a_call(db, steps)
+    assert said[1].startswith("To confirm:") and state.queued is None
+
+
+def test_the_same_details_are_explained_once_and_then_the_loop_stops(db):
+    async def steps(agent, ctx):
+        await prepare(agent, ctx, **BOOKING)
+        await prepare(agent, ctx, **BOOKING)
+        with pytest.raises(ToolError, match="front desk"):
+            await call(agent, "prepare_booking", ctx, **BOOKING)
+        assert ctx.userdata.pending is None
+        await prepare(agent, ctx, **BOOKING)  # "book it like that": read back as usual
+        await stops(agent, "confirm_pending", ctx)
+
+    said, _, booked = on_a_call(db, steps)
+    assert said[1].startswith("These are the same details as before.")
+    assert said[2].startswith("To confirm:") and booked == ["Asha Rao"]
+
+
+def test_a_cut_off_read_back_is_repeated_without_counting_as_turned_down(db):
+    async def steps(agent, ctx):
+        for _ in range(4):
+            await prepare(agent, ctx, **BOOKING)
+
+    said, _, _ = on_a_call(db, steps, session=StubSession(interrupted=True))
+    assert len(said) == 4 and all(s.startswith("To confirm:") for s in said)
+
+
+def test_goodbye_never_says_nothing_was_booked_after_a_booking(db):
+    async def steps(agent, ctx):
+        await prepare(agent, ctx, **BOOKING)
+        await stops(agent, "confirm_pending", ctx)
+        await prepare(agent, ctx, **BOOKING | WIFE)
+        ctx.session.history.items.append(
+            SimpleNamespace(type="message", role="user", text_content="that's all, bye")
+        )
+        await stops(agent, "end_call", ctx)
+
+    assert on_a_call(db, steps)[0][-1].startswith("That last request was not saved. Thank you")
+
+
+@pytest.mark.parametrize(("asked", "stuck"), [(1, False), (2, True)])
+def test_asking_what_to_change_twice_running_brings_in_the_way_out(monkeypatch, asked, stuck):
+    seen = []
+
+    async def fake_default(self, chat_ctx, tools, model_settings):
+        seen.append(chat_ctx)
+        yield llm.ChatChunk(id="1", delta=llm.ChoiceDelta(role="assistant", content="Okay."))
+
+    monkeypatch.setattr(Agent.default, "llm_node", fake_default)
+    history = llm.ChatContext.empty()
+    for _ in range(asked):
+        history.add_message(role="user", content="No, leave the date out.")
+        history.add_message(role="assistant", content="What should I change?")
+    size = len(history.items)
+
+    async def go():
+        async for _ in Receptionist("x").llm_node(history, [], None):
+            pass
+
+    asyncio.run(go())
+    assert ("front desk" in (seen[0].items[-1].text_content or "")) is stuck
+    assert len(history.items) == size  # the call's own history is never edited

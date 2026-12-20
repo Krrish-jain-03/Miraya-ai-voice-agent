@@ -83,6 +83,17 @@ class PendingAction:
     def expired(self, now: float | None = None) -> bool:
         return (clock.monotonic() if now is None else now) - self.created > PENDING_TTL_S
 
+    def separate_from(self, other: "PendingAction") -> bool:
+        """A second request, not a correction of `other` (D-086). Strict on purpose: a corrected
+        name OR a corrected slot must still replace the old details, so a booking is separate only
+        when the patient and the slot both differ. Moving what was being cancelled is a change of
+        mind about one appointment."""
+        if self.kind != other.kind:
+            return self.booking_code is None or self.booking_code != other.booking_code
+        slots = [(p.doctor_id, p.day, p.start) for p in (self, other)]
+        return (self.kind == "book" and slots[0] != slots[1]
+                and self.patient_name.lower() != other.patient_name.lower())  # fmt: skip
+
 
 @dataclass(frozen=True)
 class Outcome:

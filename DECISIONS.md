@@ -826,3 +826,14 @@ Template:
 - **Alternatives rejected:** lint and database-free tests only (203 of 795 tests would be skipped, including the double-booking ones); the Neon database through a GitHub secret (a secret in CI, shared state, and free-tier slowness would cause false failures); `ruff format --check` (17 files would need reformatting, a separate change).
 - **Not covered:** Neon's connection pooler (PgBouncer), real speech and model calls, and the simulations.
 - **Measured:** 795 passed, 0 skipped, in 12 s; the whole job took about 35 s. No API key is used.
+
+## D-086 — A second request waits for the first; a repeated rejection gets a way out
+- **Date:** 2026-12-20
+- **Phase:** 5 (product quality, found with LiveKit text simulations)
+- **Evidence:** (1) A caller asked for a second booking before saying yes to the first. The second replaced the first, only the second was booked, and nobody told the caller. (2) A simulated caller kept rejecting a correct read-back because it added the calendar date to "Monday". The agent repeated "What should I change?" or the same read-back up to 15 times.
+- **Decision (1):** `stage()` keeps the first request, says that it is not saved yet, reads it back again and queues the second one. After a yes or a no to the first, code reads the second back. A request is separate only if the kind of action differs, or if the patient AND the slot both differ. Every write still needs its own yes.
+- **Decision (2), in code:** the second identical read-back explains the full date and name. A third is refused, and the model must offer to book it like that or have the front desk call back. If the agent has asked "What should I change?" twice running, the model gets the same instruction for that one reply.
+- **Also fixed:** hanging up with an unconfirmed second request said "Nothing has been booked or changed" even when the first was booked. The simulated caller in `make_sim_yaml.py` now accepts the added date and first name (not rerun: the monthly allowance is used up).
+- **Alternatives rejected:** refusing the second request (the caller has to repeat it); one yes for both bookings (an unclear yes would write twice); removing the date from the read-back (it protects against the wrong week); a prompt rule only (the model already ignored one here).
+- **Known limits:** two bookings for the SAME patient, or two cancellations, before the first yes still count as a correction, so the new one replaces the old. The read-back names only the new one.
+- **Measured (Gemma):** the 2 new scenarios passed 3 of 3 runs each. Full evaluation 89 of 90. The miss, `book_dental_no_time_given`, is not caused by this change: the model asks for a name already given as "Test Patient, number ...". It failed 3 of 5 repeats here and 4 of 8 on the previous code. Open.

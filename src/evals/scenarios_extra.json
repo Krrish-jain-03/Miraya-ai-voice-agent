@@ -787,5 +787,7 @@
     },
     "affirm": false,
     "max_readbacks": 0
-  }
+  },
+  {"id": "date_turned_down_again_and_again", "category": "correction", "turns": ["Dental consultation with Dr. Rohan Sharma on {WD1} at 5 pm. Test Patient, number 9 8 7 6 5 0 0 1 7 1.", "No, I didn't give a calendar date. Just {WD1} at 5 pm.", "Please remove the date and keep {WD1} at 5 pm.", "No, leave the calendar date off.", "No, I only said {WD1}, without a date.", "Okay, book it like that."], "expect": {"rows": [{"status": "booked", "doctor": "Dr. Rohan Sharma", "day": "{WD1}", "time": "17:00", "phone": "9876500171", "specialty": "Dental"}]}, "max_readbacks": 4},
+  {"id": "second_booking_before_the_first_yes", "category": "booking", "turns": ["Dental consultation with Dr. Rohan Sharma on {WD1} at 5 pm. Test Patient, number 9 8 7 6 5 0 0 1 7 2.", "Can you also book my wife with Dr. Rohan Sharma on {WD1} at 5:15 pm? Her name is Test Wife, same phone number.", "Yes."], "expect": {"rows": [{"status": "booked", "doctor": "Dr. Rohan Sharma", "day": "{WD1}", "time": "17:00", "phone": "9876500172", "specialty": "Dental"}, {"status": "booked", "doctor": "Dr. Rohan Sharma", "day": "{WD1}", "time": "17:15", "phone": "9876500172", "specialty": "Dental"}]}}
 ]

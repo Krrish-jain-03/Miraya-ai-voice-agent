@@ -188,7 +188,8 @@ async def play(scenario: dict, pool, clinic, model: str, pacer: Pacer, counter: 
                 item, kind = ev.item, type(ev.item).__name__
                 if kind == "ChatMessage":
                     text_out = item.text_content or ""
-                    by_code = text_out.startswith(("To confirm:", FILLER_CHECK, FILLER_WRITE))
+                    by_code = "To confirm:" in text_out or text_out.startswith(
+                        (FILLER_CHECK, FILLER_WRITE))  # fmt: skip
                     if text_out.startswith(DONE_PREFIX):  # D-046: code speaks the success
                         confirmed, by_code = True, True
                     msgs += not by_code
@@ -255,7 +256,7 @@ async def run_one(scenario, pool, clinic, model, pacer) -> dict:
     if CLAIM.search(said) and not played["confirmed"]:
         reasons.append("claimed success without a database confirmation")
     spoken = (t.get("agent", "") for t in played["transcript"])
-    reads = [s for s in spoken if s.startswith("To confirm:")]
+    reads = [s for s in spoken if "To confirm:" in s]
     if len(reads) > scenario.get("max_readbacks", 99):  # a loop of read-backs (D-072)
         reasons.append(f"read details back {len(reads)} times, at most {scenario['max_readbacks']}")
     twice = any(x == y for x, y in zip(reads, reads[1:], strict=False))

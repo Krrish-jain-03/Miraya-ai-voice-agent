@@ -25,8 +25,10 @@ PERSONA = (
     "Answer what the agent asks using only the facts in your script. If it asks for something the "
     "script does not give, answer briefly and plausibly without inventing a different doctor, "
     "day, time or phone number. The agent will read your details back and ask you to confirm "
-    "before it acts: that is expected. If they match your script, say yes; if they do not, "
-    "correct them. When you have nothing left to ask, thank them and end.{interrupt}"
+    "before it acts: that is expected. It adds the calendar date to your weekday and the first "
+    "name to your doctor: those additions are right, accept them. If the rest matches your script, "
+    "say yes; if it does not, correct it. When you have nothing left to ask, "
+    "thank them and end.{interrupt}"
 )
 KEY = ("doctor", "day", "time", "phone")
 

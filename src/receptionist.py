@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from collections.abc import AsyncIterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -266,6 +267,10 @@ class CallState:
     ready: asyncio.Task  # resolves to (pool, clinic); started at call start, awaited by tools
     pending: actions.PendingAction | None = None  # the one action awaiting the caller's yes
     caller_phone: str | None = None  # the last number a tool accepted as said by the caller
+    queued: actions.PendingAction | None = None  # a second request, read back after the first
+    last_read: actions.PendingAction | None = None  # to notice the same details coming again
+    repeats: int = 0  # times in a row the caller turned down these same details
+    saved: bool = False  # something was written in this call
 
 
 async def open_call() -> tuple[asyncpg.Pool, Clinic]:
@@ -378,6 +383,20 @@ def heard_doctor(ctx: RunContext[CallState], doctor: str | None) -> str | None:
 GOODBYE = "Thank you for calling. Take care, goodbye!"
 ANYTHING_ELSE = "Is there anything else I can help you with?"
 NOTHING_SAVED = "Nothing has been booked or changed. "
+LAST_NOT_SAVED = "That last request was not saved. "  # something else was, earlier in this call
+# D-086: said by code around a read-back, so no request is dropped and no read-back loops silently.
+FIRST_THINGS_FIRST = "Before that, your first request is not saved yet. "
+NOW_THE_OTHER = "Now your other request. "
+FIRST_DROPPED = "Your first request was not saved. "
+SAME_DETAILS = ("These are the same details as before. I always say the full date and the doctor's "
+                "full name, so nothing gets mixed up. ")  # fmt: skip
+WHAT_TO_CHANGE = "what should i change"
+STUCK = (
+    "The caller has turned down the same details more than once. Do not ask what to change again. "
+    "Say in one short sentence that the calendar date and the doctor's full name only spell out "
+    "what they asked for, then ask one question: book it like that, or have the front desk call "
+    "them back?"
+)
 FAREWELL = re.compile(  # an explicit end of call: these count even while a read-back waits
     r"\b(bye|good ?bye|that'?s (all|it|everything)|that is (all|it)|nothing (else|more)"
     r"|no,? thanks?|no,? thank you|i'?m (good|done|fine|all set)|all set|see you"
@@ -399,6 +418,13 @@ def last_user_text(items) -> str:
         if getattr(m, "type", "") == "message" and m.role == "user":
             return (m.text_content or "").lower().strip()
     return ""
+
+
+def asked_twice_what_to_change(items) -> bool:
+    """Were the agent's last two messages both "What should I change?" (D-086)?"""
+    said = [(m.text_content or "").lower() for m in items
+            if getattr(m, "type", "") == "message" and m.role == "assistant"]  # fmt: skip
+    return len(said) >= 2 and all(WHAT_TO_CHANGE in s for s in said[-2:])
 
 
 def last_caller_words(ctx: RunContext[CallState]) -> str:
@@ -463,23 +489,52 @@ def attach_silence_guard(session) -> None:
             session.reset_away_timer()
 
 
-async def stage(ctx: RunContext[CallState], make) -> None:
-    """Validate a request, store it as THE pending action, and speak the read-back from code.
-
-    The spoken words come from the stored action, so what the caller hears is what would be
-    written. The model adds nothing afterwards (StopResponse): no paraphrase, no repeat.
-    """
-    ctx.userdata.pending = None  # a new request replaces the old one, even if this one fails
-
-    pending = await guarded(ctx, make)
-    # Spoken only after the filler context has closed, so a late filler
-    # can never play AFTER the question "Is that correct?".
-    ctx.userdata.pending = pending
-    words = f"To confirm: {pending.readback}. Is that correct?"
+def read_back(ctx: RunContext[CallState], pending: actions.PendingAction, intro: str = "") -> None:
+    """Make this THE action awaiting a yes, and speak it from code."""
+    state = ctx.userdata
+    state.pending = state.last_read = pending
+    pending.created = time.monotonic()  # its time limit starts now, also after a wait in the queue
+    words = f"{intro}To confirm: {pending.readback}. Is that correct?"
     # D-080: interruptible. A caller correcting a detail is heard at once instead of talking over
     # 10-17 s of read-back that then dropped their words. Safety stays in confirm_pending: a
     # read-back that was cut off is not delivered(), so a yes cannot book what was not heard.
     pending.speech = ctx.session.say(words, allow_interruptions=True)
+
+
+async def stage(ctx: RunContext[CallState], make, patient: str = "") -> None:
+    """Validate a request, store it as THE pending action, and speak the read-back from code.
+
+    The spoken words come from the stored action, so what the caller hears is what would be
+    written. The model adds nothing afterwards (StopResponse): no paraphrase, no repeat.
+    A second request never silently replaces an unanswered first one: it waits in the queue.
+    """
+    state = ctx.userdata
+    old, last = state.pending, state.last_read
+    state.pending = None  # a new request replaces the old one, even if this one fails
+
+    # Everything below is spoken only after the filler context has closed, so a late filler
+    # can never play AFTER the question "Is that correct?".
+    try:
+        pending = await guarded(ctx, make)
+    except ToolError as e:
+        if old and patient and actions.clean_name(patient).lower() != old.patient_name.lower():
+            raise ToolError(f"{e} Also say that their first request was not saved.") from None
+        raise
+    intro = ""
+    if old and pending.separate_from(old):  # also when expired: it is still unanswered
+        if state.queued is None or state.queued.readback != pending.readback:
+            state.queued = pending
+            read_back(ctx, old, FIRST_THINGS_FIRST)
+            raise StopResponse()
+        state.queued, intro = None, FIRST_DROPPED  # asked for again: they want this one instead
+    # Heard in full, not accepted, and now the same again: say why, and the next time stop.
+    same = (last and last.readback == pending.readback and last.delivered()
+            and not last.expired())  # fmt: skip
+    state.repeats = state.repeats + 1 if same else 0
+    if state.repeats >= 2:
+        state.repeats, state.last_read = 0, None  # a yes to the offer gets a normal read-back
+        raise ToolError(STUCK)
+    read_back(ctx, pending, intro or (SAME_DETAILS if same else ""))
     raise StopResponse()
 
 
@@ -488,6 +543,11 @@ class Receptionist(Agent):
         super().__init__(instructions=instructions)
 
     async def llm_node(self, chat_ctx, tools, model_settings):
+        if chat_ctx is not None and asked_twice_what_to_change(chat_ctx.items):
+            chat_ctx = chat_ctx.copy()  # for this reply only: the call's own history is unchanged
+            chat_ctx.add_message(role="system", content=(
+                f"{STUCK} But if their last message names a different day, time, doctor, name or "
+                "number, call the prepare tool with it instead."))  # fmt: skip
         cutter = DraftCutter()
         last_id, asked, spoken = "", False, []
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
@@ -637,6 +697,7 @@ class Receptionist(Agent):
             lambda p, c: actions.prepare_booking(
                 p, c, specialty, doctor, parse_day(day, today_in(c)), at_time, patient_name, phone
             ),
+            patient=patient_name,
         )
 
     @function_tool
@@ -725,25 +786,35 @@ class Receptionist(Agent):
             out = await actions.execute(pool, clinic, pending)
             if out.done:
                 state.pending = None  # finished or impossible; an unknown outcome stays pending
+                state.last_read = None
             if out.say:
                 confirmed.append(out.say)
+                state.saved = True
             return out.text
 
         text = await guarded(ctx, run, filler=FILLER_WRITE, delay=FILLER_WRITE_DELAY_S)
+        if confirmed and state.queued:  # D-086: now the request that waited
+            queued, state.queued = state.queued, None
+            ctx.session.say(confirmed[0], allow_interruptions=False)
+            read_back(ctx, queued, NOW_THE_OTHER)
+            raise StopResponse()
         if confirmed:  # D-046: code says it, so the model cannot improvise ("Take your time")
             ctx.session.say(f"{confirmed[0]} {ANYTHING_ELSE}", allow_interruptions=False)
             raise StopResponse()
+        if state.queued:
+            text += " Settle this first; if they give up on it, call discard_pending."
         return text  # failures and unknown outcomes: the model explains, with the alternatives
 
     @function_tool
     async def end_call(self, ctx: RunContext[CallState]) -> None:
         """Hang up when the caller says goodbye, needs nothing else or asks to end the call."""
         state = ctx.userdata
-        pending = state.pending is not None and not state.pending.expired()
+        pending = bool(state.queued or (state.pending and not state.pending.expired()))
         words = last_caller_words(ctx)
         if said_goodbye(words, pending):
-            state.pending = None  # never written: the caller did not say yes to it
-            hang_up(ctx.session, NOTHING_SAVED if pending else "")
+            state.pending = state.queued = None  # never written: the caller did not say yes
+            unsaved = LAST_NOT_SAVED if state.saved else NOTHING_SAVED
+            hang_up(ctx.session, unsaved if pending else "")
             raise StopResponse()
         if pending:  # e.g. a "no" to the read-back: that is a correction, not a goodbye
             raise ToolError("The caller is answering the read-back. Ask what should change.")
@@ -756,5 +827,10 @@ class Receptionist(Agent):
     @function_tool
     async def discard_pending(self, ctx: RunContext[CallState]) -> str:
         """Forget the saved action, when the caller says no or never mind."""
-        ctx.userdata.pending = None
+        state = ctx.userdata
+        state.pending = None
+        if state.queued:  # D-086: dropping the first request does not drop the second
+            queued, state.queued = state.queued, None
+            read_back(ctx, queued, FIRST_DROPPED)
+            raise StopResponse()
         return "Discarded. Nothing was saved or changed."
