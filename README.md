@@ -32,8 +32,8 @@ usually arrive in well under a second. If nothing has arrived after 2.5 seconds,
 Miraya stops waiting and sends the same conversation to the backup model, Groq gpt-oss-120b. The caller does
 not have to repeat anything: the backup sees everything said so far and uses the same tools and the same
 safety checks. It then stays for the rest of that call, so the caller never hears two models taking turns,
-and the next call starts on Gemma again. Speech to text has a backup too: the same Deepgram model, reached
-directly instead of through LiveKit.
+and the next call starts on Gemma again. Speech to text and the voice have backups too: the same
+Deepgram models, reached directly instead of through LiveKit.
 
 **Callers who need a person (D-081)** get a stored call-back request instead of a repeated refusal: name,
 phone number and a topic category (never the caller's question). The front desk lists them with
@@ -71,14 +71,11 @@ of it was silence at the start of every voice clip, which Miraya now skips. The 
 0.55 seconds, and most of that is the sound travelling over the internet and back
 ([how we measured it](LATENCY_LOG.md#what-the-caller-hears-2026-12-20)).
 
-**Tests:** every push runs `ruff check .` and the full pytest suite (823 tests) on GitHub Actions, against a throwaway
+**Tests:** every push runs `ruff check .` and the full pytest suite (824 tests) on GitHub Actions, against a throwaway
 PostgreSQL 18. No API key is needed, and a skipped test fails the job [D-084]. Locally the same suite runs on Neon.
 
 ## Known gaps
 
-- **The first call after a quiet period is slow to answer.** The free hosting plan puts the agent to sleep
-  when nobody is calling, and waking it took about 20 s in our test. Once it is awake, a call is answered
-  in about 2.5 s. A paid plan keeps it awake.
 - **Spoken read-backs are long.** A full read-back takes about 10 to 17 s. Reading the phone number in
   groups saves only about 0.5 s (measured, D-082), so digits stay separate. The caller can interrupt.
 - **A truncated caller turn** (speech-to-text cut it to "doctor") produced an invented doctor name once in

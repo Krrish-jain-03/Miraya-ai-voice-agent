@@ -57,17 +57,21 @@ def test_a_typo_fails_at_start_instead_of_silently_using_a_default(monkeypatch):
         make_stt()
 
 
-def test_tts_default_is_the_plugin_until_the_ab_decides(monkeypatch):
+def test_our_deepgram_key_is_only_the_backup_voice_and_it_sounds_the_same(monkeypatch):
+    """D-090: LiveKit Inference speaks first; our own key only when that fails."""
     monkeypatch.delenv("TTS_PATH", raising=False)
     tts, path = make_tts()
-    assert path == "plugin" and isinstance(tts, deepgram.TTS)
+    main, backup = tts._tts_instances
+    assert path == "inference" and isinstance(main, inference.TTS)
+    assert main.model == "deepgram/aura-2" and main._opts.voice == "asteria"
+    assert isinstance(backup, deepgram.TTS) and backup.model == "aura-2-asteria-en"
+    assert main.sample_rate == backup.sample_rate and tts._max_retry_per_tts == 0
 
 
-def test_tts_inference_path_keeps_the_same_voice(monkeypatch):
-    monkeypatch.setenv("TTS_PATH", "inference")
+def test_the_plugin_path_uses_only_our_deepgram_key(monkeypatch):
+    monkeypatch.setenv("TTS_PATH", "plugin")
     tts, path = make_tts()
-    assert path == "inference" and isinstance(tts, inference.TTS)
-    assert tts.model == "deepgram/aura-2" and tts._opts.voice == "asteria"
+    assert path == "plugin" and isinstance(tts, deepgram.TTS)
 
 
 def test_a_tts_path_typo_fails_at_start(monkeypatch):

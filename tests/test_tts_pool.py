@@ -11,7 +11,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from livekit.plugins import deepgram  # noqa: E402
 
-from tts_pool import SPARE_CONNECTIONS, SparePool, SpareTTS  # noqa: E402
+from tts_pool import (  # noqa: E402
+    SPARE_CONNECTIONS,
+    SpareInferenceTTS,
+    SparePool,
+    SpareTTS,
+    TwoRoadTTS,
+)
 
 
 def make_pool(fail=False):
@@ -83,6 +89,21 @@ def test_the_plugin_still_speaks_through_the_pool_we_replace():
     assert isinstance(tts._pool, SparePool)
     assert "self._tts._pool.connection(" in inspect.getsource(deepgram.tts.SynthesizeStream._run_ws)
     assert "self._pool.prewarm()" in inspect.getsource(deepgram.TTS.prewarm)
+
+
+def test_both_roads_to_the_voice_are_ready_when_the_call_starts():
+    """D-090: the backup must not need a new connection at the moment it is needed."""
+    from livekit.agents import inference
+
+    main = SpareInferenceTTS("deepgram/aura-2", voice="asteria", api_key="k", api_secret="s" * 32)
+    backup = SpareTTS(model="aura-2-asteria-en", api_key="test-not-real")
+    warmed = []
+    for road in (main, backup):
+        assert isinstance(road._pool, SparePool)
+        road._pool.prewarm = lambda road=road: warmed.append(road)
+    TwoRoadTTS([main, backup]).prewarm()
+    assert warmed == [main, backup]
+    assert "self._tts._pool.connection(" in inspect.getsource(inference.tts.SynthesizeStream._run)
 
 
 def test_there_is_a_spare_for_every_draft_a_turn_may_discard():

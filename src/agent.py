@@ -37,7 +37,7 @@ from receptionist import (
     make_session_llm,
     open_call,
 )
-from tts_pool import SpareTTS
+from tts_pool import SpareInferenceTTS, SpareTTS, TwoRoadTTS
 
 logger = logging.getLogger("agent")
 # D-065: the turn detector starts only when the VAD declares the speech over, after this much
@@ -78,12 +78,16 @@ def _path(var: str, default: str) -> str:
 
 
 def make_tts():
-    """D-055 A/B: the same Aura-2 Asteria voice, reached directly (plugin, our Deepgram key) or
-    through LiveKit Inference. Default plugin until the A/B decides. Returns (tts, path)."""
-    path = _path("TTS_PATH", "plugin")
-    if path == "inference":
-        return inference.TTS("deepgram/aura-2", voice="asteria", language="en"), path
-    return SpareTTS(model="aura-2-asteria-en"), path  # D-082: spare open connections
+    """Aura-2 Asteria through LiveKit Inference, then the same voice with our own Deepgram key if
+    that fails (D-090: the owner's key is a backup only). TTS_PATH=plugin uses only the second
+    road. Returns (tts, path)."""
+    path = _path("TTS_PATH", "inference")
+    direct = SpareTTS(model="aura-2-asteria-en")  # D-082: spare open connections
+    if path == "plugin":
+        return direct, path
+    main = SpareInferenceTTS("deepgram/aura-2", voice="asteria", language="en",
+                             sample_rate=direct.sample_rate)  # fmt: skip
+    return TwoRoadTTS([main, direct], max_retry_per_tts=0), path
 
 
 def make_stt():
@@ -156,7 +160,10 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
         # D-036: one retry, not three. A daily-limit 429 never succeeds on retry, and a retry
         # after a read timeout pays for the whole prompt again.
-        conn_options=SessionConnectOptions(llm_conn_options=APIConnectOptions(max_retry=1)),
+        conn_options=SessionConnectOptions(
+            llm_conn_options=APIConnectOptions(max_retry=1),
+            tts_conn_options=APIConnectOptions(timeout=4),  # D-090: was 10 s before the backup
+        ),
     )
     if sim is None:  # simulated turns must not pollute the live-call latency log
         attach_metrics_logger(session, tags={"stt_path": stt_path, "tts_path": tts_path})

@@ -867,3 +867,14 @@ Template:
 - **Alternatives rejected:** shortening the turn-end wait to hide the gap (it would cut callers off); another voice (a new sound for the owner to approve); always using Deepgram directly (0.2 s slower transcripts, D-051).
 - **Checked:** 12 of 12 real clips transcribed the same before and after the cut, so no first word is lost.
 - **Cost:** the agent's own latency figure now starts at the first word, so new figures will read about 0.3 s higher than old ones for the same experience.
+
+## D-090 — LiveKit Inference speaks first; our own Deepgram key is only the backup
+- **Date:** 2026-12-20
+- **Phase:** 5 (reliability; owner's decision)
+- **Evidence:** speech to text already went through LiveKit Inference, but the voice used our own Deepgram key as its only road (D-055 default, never measured against the other). That credit is given once. When it ran out, Miraya could not have spoken at all.
+- **Decision:** `TTS_PATH` defaults to `inference`: Aura-2 Asteria through LiveKit, then the same voice with our key, no retry. Both roads open their spare connections when the call starts. A voice request now gives up after 4 s, not 10 s.
+- **Alternatives rejected:** the direct key first and LiveKit as the backup (it makes the monthly credit last longer, but spends the one-time credit on every call; the owner chose to keep that credit for failures); a different provider as the backup (another voice in the middle of a call).
+- **Cost:** by LiveKit's price list, voice is the largest part of a call (about $0.018 a minute, against about $0.006 for speech to text and the model). The $2.50 monthly credit covers roughly 100 minutes of calls instead of roughly 400. `TTS_PATH=plugin` goes back to our key only.
+- **Measured with the credit used up:** 5 of 5 calls were greeted by the backup. The greeting came after about 3.2 s instead of 2.4 s, because each call tries LiveKit first. Later replies in a call lose nothing: first audio 0.33 s by either class (8 clips each).
+- **Not verified:** the speed and the opening silence of the LiveKit road. It refuses requests until the credit resets on 1 January.
+- **Found on the way:** the Groq backup model allows 100 requests a day on our plan. When Gemma and Groq both refuse, the caller hears no answer to that turn. Open.

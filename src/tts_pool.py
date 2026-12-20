@@ -1,4 +1,4 @@
-"""Deepgram TTS that keeps spare open connections (D-082).
+"""The voice: spare open connections (D-082), a backup road (D-090), no silent start (D-089).
 
 The SDK drops a WebSocket whose stream is cancelled: a discarded voiced draft (D-079) or a caller
 cutting in. The next reply then waited about 0.85 s for a new connection before its first audio.
@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
 from livekit import rtc
-from livekit.agents import utils
+from livekit.agents import inference, tts, utils
 from livekit.plugins import deepgram
 
 logger = logging.getLogger("tts_pool")
@@ -65,6 +65,28 @@ class SpareTTS(deepgram.TTS):
             close_cb=self._close_ws,
             max_session_duration=MAX_CONNECTION_AGE_S,
         )
+
+
+class SpareInferenceTTS(inference.TTS):
+    """The same spare connections for the same voice reached through LiveKit Inference."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._pool = SparePool(
+            connect_cb=self._connect_ws,
+            close_cb=self._close_ws,
+            max_session_duration=300,  # the SDK's own settings for this service
+            mark_refreshed_on_get=True,
+        )
+
+
+class TwoRoadTTS(tts.FallbackAdapter):
+    """D-090: both roads are connected when the call starts. The SDK warms only the first one, so
+    the caller would wait for a new connection exactly when the first one fails."""
+
+    def prewarm(self) -> None:
+        for road in self._tts_instances:
+            road.prewarm()
 
 
 async def skip_lead_in(frames) -> AsyncGenerator[rtc.AudioFrame, None]:
