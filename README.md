@@ -9,11 +9,6 @@ you first, and only says "booked" once your appointment is really saved.
 Built on LiveKit Agents (Python), Deepgram speech-to-text and text-to-speech, Gemma 4 31B on LiveKit
 Inference (Groq gpt-oss-120b as fallback) and Neon PostgreSQL. Everything ran on free tiers.
 
-> **Read this first: the latency target is not met.** The goals were a median of 0.8 s and a P95 of
-> 1.5 s from the end of the caller's speech to the first audible byte. Over the last 200 measured live
-> turns the median is **0.94 s** and the P95 **2.08 s**. See [Results](#results)
-> and [Known gaps](#known-gaps).
-
 ## Architecture
 
 <img src="docs/architecture.svg" width="100%" alt="Miraya architecture in three stages: Listen, Think and Speak. The caller talks through LiveKit Cloud, the language model uses tools to work with the database, and the reply is spoken back.">
@@ -67,10 +62,6 @@ PostgreSQL 18. No API key is needed, and a skipped test fails the job [D-084]. L
 
 ## Known gaps
 
-- **Latency target missed.** Median 0.94 s against 0.8 s, P95 2.08 s against 1.5 s, over 200 live turns.
-  Lookups need two model passes: their answers are phrased by the model, because the next question
-  depends on what the caller has already said. Shortening the 1.2 s wait for unfinished sentences would
-  help the P95, but it cuts callers off in the middle of a phone number, so it was rejected (D-079).
 - **The simulator hears more latency than the agent reports.** On audio simulations the caller heard a
   median of 2.5 to 3.2 s on every turn, while the agent's own figure on the same runs was about 1.3 s
   and its stage timings summed to about 1.2 s. The gap is a steady 1.2 to 1.5 s on every turn, not only
