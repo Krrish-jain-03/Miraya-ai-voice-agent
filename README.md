@@ -35,8 +35,8 @@ phone number and a topic category (never the caller's question). The front desk 
 
 ### Latency
 
-How long a caller waits, from the moment they stop speaking until Miraya starts to answer. Measured on 200
-turns of live calls ([full log](LATENCY_LOG.md)).
+How long a caller waits, from the moment they stop speaking until Miraya starts to answer. Measured by the
+agent on 200 turns of live calls ([full log](LATENCY_LOG.md)).
 
 | What we measured | P50 (typical) | P95 (slowest 5% start here) |
 |---|---|---|
