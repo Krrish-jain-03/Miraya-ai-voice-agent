@@ -8,11 +8,19 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from livekit.agents import NOT_GIVEN, llm
+from livekit.agents import NOT_GIVEN, APIConnectionError, llm
 
 import agent
 import receptionist
-from receptionist import DOWN_SAID, FILLER_CHECK, CallState, close_call
+from receptionist import (
+    DOWN_SAID,
+    FILLER_CHECK,
+    TROUBLE,
+    TROUBLE_BYE,
+    CallState,
+    close_call,
+    trouble_words,
+)
 from tools.clinic import Clinic, Doctor
 
 CLINIC = Clinic(
@@ -47,9 +55,9 @@ class _Model(llm.LLM):
         return _Stream(self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options)
 
 
-def call(monkeypatch, open_call, then, limit=None):
+def call(monkeypatch, open_call, then, limit=None, model=None):
     """Answer one call with `open_call` as the database, run `then(call)`, and hang up."""
-    c = SimpleNamespace(model=_Model(), heard=[], session=None, shutdown=[])
+    c = SimpleNamespace(model=model or _Model(), heard=[], session=None, shutdown=[])
     started = 0.0
 
     def capture(session, tags):
@@ -110,15 +118,20 @@ def test_the_greeting_names_the_clinic_from_its_data():
 
 
 def test_the_caller_is_greeted_while_the_database_is_still_opening(monkeypatch):
-    pool, at = _Pool(), {}
+    pool, opened, at = _Pool(), asyncio.Event(), {}
+
+    async def open_call():  # opens only once the greeting was heard: waiting for it would hang
+        await opened.wait()
+        return pool, CLINIC
 
     async def then(c):
-        at["greeting"] = await heard(c, GREETING)
+        await heard(c, GREETING)
         at["model_calls"] = len(c.model.prompts)
+        opened.set()
         await c.task
 
-    c = call(monkeypatch, slow_db(pool, 2.0), then)
-    assert at["greeting"] < 1.5 and at["model_calls"] == 0  # no database and no model before it
+    c = call(monkeypatch, open_call, then)
+    assert at["model_calls"] == 0  # no model before the greeting either
     assert [t for _, t, _ in c.heard] == [GREETING] and pool.closed
 
 
@@ -158,6 +171,59 @@ def test_a_database_that_is_down_or_stuck_is_said_out_loud(monkeypatch, db, limi
     c = call(monkeypatch, db, then, limit)
     assert [t for _, t, _ in c.heard][:2] == [GREETING, DOWN_SAID]
     assert "Never pretend" in c.model.prompts[-1]
+
+
+class _Down(_Model):
+    """Both models refuse: what the fallback adapter raises when nothing is left to try."""
+
+    def chat(self, **kw):
+        class Refused(_Stream):
+            async def _run(self):
+                raise APIConnectionError("all LLMs failed", retryable=False)
+
+        self.prompts.append("")
+        return Refused(self, chat_ctx=kw["chat_ctx"], tools=[], conn_options=kw["conn_options"])
+
+
+def test_when_no_model_answers_the_caller_hears_an_apology_then_an_honest_end(monkeypatch):
+    """D-091: seen in a real test call, the caller heard nothing at all."""
+    closed = []
+
+    async def then(c):
+        await c.task
+        c.session.on("close", lambda ev: closed.append(ev.reason.value))
+        await c.session.run(user_input="Can I book for Monday?")
+        assert c.heard[-1][1] == TROUBLE and not closed  # one bad moment does not end the call
+        c.session.userdata.pending = object()
+        await c.session.run(user_input="Hello?")
+        async with asyncio.timeout(5):
+            while not closed:
+                await asyncio.sleep(0.01)
+
+    c = call(monkeypatch, slow_db(_Pool(), 0), then, model=_Down())
+    last = c.heard[-1][1]
+    assert last.startswith(TROUBLE_BYE) and "has not been saved" in last
+    assert [t for r, t, _ in c.heard if r == "assistant"] == [GREETING, TROUBLE, last]
+
+
+def test_a_model_that_recovers_goes_on_as_normal():
+    said = llm.ChatContext()
+    said.add_message(role="assistant", content=TROUBLE)
+    assert trouble_words(said.items, False).startswith(TROUBLE_BYE)
+    assert "not been saved" not in trouble_words(said.items, False)
+    said.add_message(role="assistant", content="Dr. Joshi is free at ten.")
+    assert trouble_words(said.items, False) == TROUBLE  # the count starts again
+
+
+def test_failed_early_drafts_do_not_close_the_call():
+    """The SDK ends a session after its 4th model error; three drafts and a reply make four."""
+    handlers = {}
+    session = SimpleNamespace(on=lambda name: lambda f: handlers.setdefault(name, f))
+    receptionist.attach_trouble_guard(session)
+    for kind, kept in (("llm_error", True), ("stt_error", False)):
+        error = SimpleNamespace(type=kind, recoverable=False)
+        handlers["error"](SimpleNamespace(error=error))
+        assert error.recoverable is kept
 
 
 def test_a_caller_who_speaks_before_the_database_opens_hears_a_filler():

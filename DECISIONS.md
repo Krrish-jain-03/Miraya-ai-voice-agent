@@ -877,4 +877,14 @@ Template:
 - **Cost:** by LiveKit's price list, voice is the largest part of a call (about $0.018 a minute, against about $0.006 for speech to text and the model). The $2.50 monthly credit covers roughly 100 minutes of calls instead of roughly 400. `TTS_PATH=plugin` goes back to our key only.
 - **Measured with the credit used up:** 5 of 5 calls were greeted by the backup. The greeting came after about 3.2 s instead of 2.4 s, because each call tries LiveKit first. Later replies in a call lose nothing: first audio 0.33 s by either class (8 clips each).
 - **Not verified:** the speed and the opening silence of the LiveKit road. It refuses requests until the credit resets on 1 January.
-- **Found on the way:** the Groq backup model allows 100 requests a day on our plan. When Gemma and Groq both refuse, the caller hears no answer to that turn. Open.
+- **Found on the way:** the Groq backup model allows 100 requests a day on our plan. When Gemma and Groq both refuse, the caller hears no answer to that turn. Fixed in D-091.
+
+## D-091 — When no model can answer, Miraya says so
+- **Date:** 2026-12-20
+- **Phase:** 5 (reliability)
+- **Evidence:** in a test call Gemma (monthly credit) and Groq (daily limit) both refused one turn, and the caller heard nothing.
+- **Decision:** `llm_node` answers with a fixed apology when every model has failed before the first word. If the next turn fails too, it says that it has to end the call, adds that the last request was not saved if one was waiting for a yes, and hangs up. Any normal reply in between resets this.
+- **Why inside the reply and not on the SDK's error event:** replies are drafted before the caller has finished (D-078). An apology on the event would talk over the caller and repeat for each draft. As the reply itself it is spoken once, in turn, and a discarded draft takes its apology with it.
+- **Also:** model errors are marked recoverable. The SDK closes a session after its 4th model error, and one turn can fail four times (three drafts and the reply).
+- **Alternatives rejected:** a third language model (one more key and limit to watch; possible later); ending the call at the first failure (Groq's per-minute limit clears in seconds).
+- **Verified:** 3 new tests, and one real call with both models refusing: apology, then the goodbye, then the call closed.

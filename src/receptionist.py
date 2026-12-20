@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import asyncpg
 from livekit.agents import (
     Agent,
+    APIError,
     ModelSettings,
     RunContext,
     StopResponse,
@@ -108,6 +109,8 @@ DOWN_SAID = (
     "I'm sorry, our scheduling system is not available right now, so I cannot check or change "
     "appointments. Please try again in a little while."
 )
+TROUBLE = "Sorry, I am having trouble right now. Please try again shortly."
+TROUBLE_BYE = "Sorry, I am still having trouble, so I have to end this call."
 OPEN_LIMIT_S = 15  # D-088: Neon usually opens in 1 to 3 s; past this, say so instead of silence
 SPOKEN_JUNK = re.compile(r"\.{2,}|\u2026")  # runs of dots: the model sometimes pads with them
 ODD_SPACES = re.compile("[\u00a0\u2009\u202f]")  # non-breaking spaces the model puts in times
@@ -486,6 +489,32 @@ def hang_up(session, prefix: str = "") -> None:
     )
 
 
+def trouble_words(items, pending: bool) -> str:
+    """D-091: what to say when no model can answer. Twice in a row: be honest and end the call."""
+    last = next((m.text_content or "" for m in reversed(items)
+                 if getattr(m, "type", "") == "message" and m.role == "assistant"), "")  # fmt: skip
+    if TROUBLE not in last:
+        return TROUBLE
+    unsaved = " Your last request has not been saved." if pending else ""
+    return f"{TROUBLE_BYE}{unsaved} Please call again a little later. Goodbye."
+
+
+def attach_trouble_guard(session) -> None:
+    """The apology is our answer to a failed model, so the failure must not close the call first:
+    the SDK counts every failed early draft, and one long turn can hold four of them."""
+
+    @session.on("error")
+    def _on_error(ev) -> None:
+        if getattr(ev.error, "type", "") == "llm_error":
+            ev.error.recoverable = True
+
+    @session.on("conversation_item_added")
+    def _on_item(ev) -> None:  # added once it has been spoken, never for a discarded draft
+        item = ev.item
+        if getattr(item, "role", "") == "assistant" and TROUBLE_BYE in (item.text_content or ""):
+            session.shutdown()
+
+
 def attach_silence_guard(session) -> None:
     """Caller silent for the away timeout: ask if they are there; still silent, hang up."""
     asked = {"row": 0, "call": 0}  # checks since the caller last spoke / in the whole call
@@ -587,7 +616,7 @@ class Receptionist(Agent):
                 "number, call the prepare tool with it instead."))  # fmt: skip
         cutter = DraftCutter()
         last_id, asked, spoken = "", False, []
-        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+        async for chunk in self._model_or_apology(chat_ctx, tools, model_settings):
             if isinstance(chunk, llm.ChatChunk):
                 last_id = chunk.id
                 if chunk.delta and chunk.delta.content:
@@ -609,6 +638,22 @@ class Receptionist(Agent):
             spoken.append(rest)
             yield llm.ChatChunk(id=last_id, delta=llm.ChoiceDelta(role="assistant", content=rest))
         self._hang_up_after_model_goodbye("".join(spoken), chat_ctx)
+
+    async def _model_or_apology(self, chat_ctx, tools, model_settings):
+        """D-091: Gemma and Groq both refused. Say so as this turn's reply, instead of silence. As
+        part of the reply it is spoken once, at the caller's turn, and dropped with its draft."""
+        answered = False
+        try:
+            async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+                answered = True
+                yield chunk
+        except APIError as e:
+            if answered:  # the caller has heard the start of a reply: do not talk over it
+                raise
+            logger.error("no model could answer: %s", type(e).__name__)
+            words = trouble_words(chat_ctx.items, self.session.userdata.pending is not None)
+            delta = llm.ChoiceDelta(role="assistant", content=words)
+            yield llm.ChatChunk(id="trouble", delta=delta)
 
     def _hang_up_after_model_goodbye(self, reply: str, chat_ctx) -> None:
         """Safety net: the model said goodbye itself instead of calling end_call."""

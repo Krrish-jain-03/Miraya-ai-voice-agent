@@ -32,6 +32,7 @@ from receptionist import (
     CallState,
     Receptionist,
     attach_silence_guard,
+    attach_trouble_guard,
     close_call,
     instructions_for,
     make_session_llm,
@@ -168,6 +169,7 @@ async def entrypoint(ctx: JobContext) -> None:
     if sim is None:  # simulated turns must not pollute the live-call latency log
         attach_metrics_logger(session, tags={"stt_path": stt_path, "tts_path": tts_path})
     attach_silence_guard(session)
+    attach_trouble_guard(session)
 
     async def delete_room() -> None:  # a closed session must also disconnect the caller
         try:
