@@ -12,26 +12,11 @@ Inference (Groq gpt-oss-120b as fallback) and Neon PostgreSQL. Everything ran on
 > **Read this first: the latency target is not met.** The goals were a median of 0.8 s and a P95 of
 > 1.5 s from the end of the caller's speech to the first audible byte. Over the last 200 measured live
 > turns the median is **0.94 s** and the P95 **2.08 s**. Turns that need no tool meet the median goal on
-> the current version (0.72 s, 18 turns). See [Results](#results) and [Known gaps](#known-gaps).
+> v1.0 (0.72 s, 18 turns). See [Results](#results) and [Known gaps](#known-gaps).
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    caller([Caller]) <-- WebRTC audio --> lk[LiveKit Cloud]
-    lk <--> agent
-    subgraph agent [Agent worker: src/agent.py]
-        nc[Noise suppression] --> vad[Silero VAD + turn detector]
-        vad --> stt[Deepgram nova-3 STT]
-        stt --> llm[LLM: Gemma 4 31B<br/>fallback Groq gpt-oss-120b]
-        llm <--> tools[Tools: src/receptionist.py]
-        llm -- early draft --> tts[Deepgram aura-2 TTS<br/>3 spare connections]
-        tools -- read-back and success words --> tts
-    end
-    tools --> db[(Neon PostgreSQL<br/>appointments, callback requests)]
-    db -- scripts/callbacks.py --> desk([Front desk])
-    agent --> metrics[logs/metrics.jsonl<br/>numbers only]
-```
+<img src="docs/architecture.svg" width="100%" alt="Miraya architecture in three stages: Listen, Think and Speak. The caller talks through LiveKit Cloud, the language model uses tools to work with the database, and the reply is spoken back.">
 
 A booking, cancellation, move or call-back request is always two steps, so the model cannot write by accident:
 
@@ -42,45 +27,18 @@ A booking, cancellation, move or call-back request is always two steps, so the m
    database error or a slot taken in the meantime, the caller hears that plainly and is offered
    alternatives.
 
-**The read-back is a receipt (D-021, D-080).** The caller can interrupt it to correct a detail, and the
-agent stops and reads the corrected version. `confirm_pending` refuses to write unless the read-back
-played to the end, so a "yes" never books something the caller did not hear. In the live calls of
-2026-12-19, 5 confirms after a cut-off read-back were refused and nothing was written from them.
+**Nothing is booked until you have heard it.** Miraya reads your details back before saving anything. If
+something is wrong, just interrupt: it stops, fixes the detail and reads the new version. If the read-back
+was cut off, a "yes" does not count and Miraya reads it again, so you never agree to something you did not
+hear. In live test calls this stopped all 5 confirmations that came after a cut-off read-back.
 
 **Callers who need a person (D-081)** get a stored call-back request instead of a repeated refusal: name,
 phone number and a topic category (never the caller's question). The front desk lists them with
 `scripts/callbacks.py`.
 
-## What keeps the data correct
-
-| Risk | Guard |
-|---|---|
-| Two callers take one slot | Partial unique index `uq_appointments_doctor_slot` (doctor, date, start) where status is `booked`; a booking is one SQL statement (D-066) |
-| Same patient double-booked | `uq_appointments_patient_slot`, plus a clash check that tells the caller at once (D-047) |
-| A retry books twice | Unique `idempotency_key` derived from the request; the same request always yields the same key |
-| Booking outside a doctor's shift | Trigger in `src/db/schema.sql` (a CHECK cannot read another table) |
-| Model invents a clinic fact | Doctors, specialties, hours and slot lengths are database rows; the static prompt holds no clinic data and a test caps its size |
-| Noisy line | Background-noise suppression (ai-coustics, included with LiveKit Cloud) on the caller's audio; `NOISE_CANCELLATION=off` to compare |
-| Misheard name ("Named, test patient") | A leading spoken field cue is stripped; the graders fail a stored name that still holds one |
-| Patient data in logs | `logs/metrics.jsonl` holds timings and token counts only: no transcripts, no phone numbers |
-
 ## Results
 
 Every number below comes from a run recorded in [DECISIONS.md](DECISIONS.md) (decision id in brackets).
-
-**Task completion, by final database state** (an "I booked it" in the transcript does not count):
-
-| Check | Result |
-|---|---|
-| **Full evaluation of v1.0, 88 scenarios**, Gemma | **88 of 88** [D-083]. The run just before it scored 87 of 88: the miss exposed two real date bugs, now fixed, and that scenario now names the date when run on a Saturday |
-| Earlier: 56 scenarios (booking, correction, conflict, cancel, reschedule, safety, info, failure), 4 independent runs | **224 of 224** scenario runs passed [D-068, D-069] |
-| 30 extra scenarios added later for gaps (double "yes", two patients on one phone, closing time, prompt injection, database down at confirm, ...) | First run 22/25 of the first 25; the 3 misses were scenario wording, not the agent, and passed after the scripts were fixed. Scripts changed after seeing results, so treat 22/25 as the unseen figure [D-069] |
-| LiveKit's own simulator (`lk agent simulate text`), 18-scenario subset, database state as verdict | 18/18 [D-070] |
-| LiveKit audio simulation (full speech pipeline), 4 clean scenarios | 4/4 passed; caller speech heard with 0.8% word error [D-072] |
-
-Caveats: we wrote the scenarios and tuned the prompt against many of them, so this is a regression suite,
-not an unseen test set. Gemma is not deterministic, which is why the full suite was run four times.
-One noisy-microphone audio scenario failed once; see [Known gaps](#known-gaps).
 
 **Latency** (live calls on LiveKit Cloud, agent in India; definition: end of the caller's speech to the
 first audible byte, measured on the agent):
@@ -90,9 +48,9 @@ first audible byte, measured on the agent):
 | **All turns, last 3 runs (2026-12-18 and 19)** | 200 | **0.94 s** | **2.08 s** |
 | No tool call | 131 | 0.85 s | 1.74 s |
 | Tool turns | 69 | 1.32 s | 2.58 s |
-| Current version only, all turns [D-083] | 34 | 0.89 s | 2.22 s |
-| Current version, no tool call | 18 | 0.72 s | 1.38 s |
-| Current version, tool turns | 16 | 1.44 s | 2.58 s |
+| v1.0 only, all turns [D-083] | 34 | 0.89 s | 2.22 s |
+| v1.0, no tool call | 18 | 0.72 s | 1.38 s |
+| v1.0, tool turns | 16 | 1.44 s | 2.58 s |
 | Before this tuning (35 turns) [D-065] | 35 | 1.28 s | 3.27 s |
 
 The three runs used three versions of the agent, and 8 interrupted tool turns have no timing. A P95 over
@@ -105,7 +63,7 @@ number in groups. Those turns had a median of 2.02 s. The two groups overlap.
 
 The full before/after history of every tuning step is in [LATENCY_LOG.md](LATENCY_LOG.md).
 
-**Tests:** every push runs `ruff check .` and the full pytest suite (795 tests) on GitHub Actions, against a throwaway
+**Tests:** every push runs `ruff check .` and the full pytest suite (806 tests) on GitHub Actions, against a throwaway
 PostgreSQL 18. No API key is needed, and a skipped test fails the job [D-084]. Locally the same suite runs on Neon.
 
 ## Known gaps
