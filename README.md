@@ -1,10 +1,10 @@
-# Miraya Clinic voice agent
+# Miraya-ai-voice-agent
 
-[![CI](https://github.com/Krrish-jain-03/Miraya-voice-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Krrish-jain-03/Miraya-voice-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/Krrish-jain-03/Miraya-ai-voice-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Krrish-jain-03/Miraya-ai-voice-agent/actions/workflows/ci.yml)
 
-A real-time voice agent that books, moves and cancels appointments for a multi-specialty clinic
-(dental, skin, hair). A caller phones in over WebRTC; the agent talks, checks a PostgreSQL schedule,
-reads the details back, and only says "booked" once the database has confirmed the write.
+Miraya is an AI receptionist for a clinic. You talk to it the way you would talk to someone at the front
+desk, and it books, moves or cancels your dental, skin or hair appointment. It reads the details back to
+you first, and only says "booked" once your appointment is really saved.
 
 Built on LiveKit Agents (Python), Deepgram speech-to-text and text-to-speech, Gemma 4 31B on LiveKit
 Inference (Groq gpt-oss-120b as fallback) and Neon PostgreSQL. Everything ran on free tiers.
