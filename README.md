@@ -1,5 +1,7 @@
 # Miraya Clinic voice agent
 
+[![CI](https://github.com/Krrish-jain-03/Miraya-voice-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Krrish-jain-03/Miraya-voice-agent/actions/workflows/ci.yml)
+
 A real-time voice agent that books, moves and cancels appointments for a multi-specialty clinic
 (dental, skin, hair). A caller phones in over WebRTC; the agent talks, checks a PostgreSQL schedule,
 reads the details back, and only says "booked" once the database has confirmed the write.
@@ -103,7 +105,8 @@ number in groups. Those turns had a median of 2.02 s. The two groups overlap.
 
 The full before/after history of every tuning step is in [LATENCY_LOG.md](LATENCY_LOG.md).
 
-**Tests:** the pytest suite runs against a real Neon database in throwaway schemas, and `ruff check .` is clean (counts in DECISIONS.md).
+**Tests:** every push runs `ruff check .` and the full pytest suite (795 tests) on GitHub Actions, against a throwaway
+PostgreSQL 18. No API key is needed, and a skipped test fails the job [D-084]. Locally the same suite runs on Neon.
 
 ## Known gaps
 
@@ -174,4 +177,5 @@ been built and run by LiveKit Cloud; it has not been built with a local Docker.
 | `src/sim_wiring.py` | Seeds a scenario's database and grades the final state under `lk agent simulate` |
 | `scripts/` | Latency report, cloud metrics download, the front desk's call-back list, schema cleanup |
 | `tests/` | The pytest suite (real database, throwaway schemas) |
+| `.github/workflows/ci.yml` | Lint and the full test suite on every push |
 | `DECISIONS.md` | Every trade-off: decision, alternatives rejected, why, measured impact |

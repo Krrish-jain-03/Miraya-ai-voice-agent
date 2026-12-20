@@ -818,3 +818,11 @@ Template:
 - **Decision:** (1) every offered option that is not on the day the caller asked for names its day, also when a slot is taken during booking. (2) `parse_day` accepts a weekday together with its date and checks that they agree; "friday the 21st" when the 21st is a Monday is asked, never guessed. (3) On a Saturday the evaluation runner gives next Saturday as a date.
 - **Alternatives rejected:** reading "Saturday 10 am", said after 10 am on a Saturday, as next Saturday (owner's decision: a caller should get the soonest option, today's remaining times first and then the next open day, not a week's delay); ignoring the weekday when a date is given (hides a caller's slip or a misheard date).
 - **Measured:** full evaluation on this code: 88 of 88 on Gemma, 0 tool errors, 0 rate limits. Full suite 795 passed; ruff clean.
+
+## D-084 — CI runs lint and the full test suite on a throwaway PostgreSQL
+- **Date:** 2026-12-20
+- **Phase:** 6 (packaging)
+- **Decision:** `.github/workflows/ci.yml` runs on every push and pull request: `uv sync --locked`, `ruff check .`, migrate and seed a PostgreSQL 18 service container (same major version as Neon), then all tests. A skipped test fails the job, because database tests skip themselves when `DATABASE_URL` is missing. Actions are pinned to commit hashes and the token is read-only.
+- **Alternatives rejected:** lint and database-free tests only (203 of 795 tests would be skipped, including the double-booking ones); the Neon database through a GitHub secret (a secret in CI, shared state, and free-tier slowness would cause false failures); `ruff format --check` (17 files would need reformatting, a separate change).
+- **Not covered:** Neon's connection pooler (PgBouncer), real speech and model calls, and the simulations.
+- **Measured:** 795 passed, 0 skipped, in 12 s; the whole job took about 35 s. No API key is used.
