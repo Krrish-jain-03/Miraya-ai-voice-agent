@@ -6,13 +6,18 @@ cutting in. The next reply then waited about 0.85 s for a new connection before 
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
+from livekit import rtc
 from livekit.agents import utils
 from livekit.plugins import deepgram
 
 logger = logging.getLogger("tts_pool")
 SPARE_CONNECTIONS = 3  # one per early draft a turn may discard (PREEMPTIVE_DRAFTS)
 MAX_CONNECTION_AGE_S = 3600  # the plugin's own limit
+QUIET = 250  # of 32768: Aura's lead-in stays under 190, its words go into the thousands
+CLICK_S, KEEP_S, MAX_LEAD_S = 0.07, 0.06, 1.0  # see skip_lead_in
 
 
 class SparePool(utils.ConnectionPool):
@@ -60,3 +65,33 @@ class SpareTTS(deepgram.TTS):
             close_cb=self._close_ws,
             max_session_duration=MAX_CONNECTION_AGE_S,
         )
+
+
+async def skip_lead_in(frames) -> AsyncGenerator[rtc.AudioFrame, None]:
+    """Start a reply at its first word (D-089). Aura puts about 0.3 s of near-silence first: the
+    caller waited through it, and our own figure already counted it as the agent speaking.
+
+    The first 70 ms are not judged (some clips open with a faint click), and 60 ms before the
+    word are kept so a soft first letter is not cut. Only the start of a reply is touched."""
+    held, data, started = None, bytearray(), False
+    async with aclosing(frames):
+        async for frame in frames:
+            if started:
+                yield frame
+                continue
+            held, at = frame, len(data) // 2 // frame.num_channels
+            data += frame.data.cast("b")
+            rate, seconds = frame.sample_rate, (at + frame.samples_per_channel) / frame.sample_rate
+            loud = max(map(abs, frame.data), default=0) > QUIET
+            if seconds <= CLICK_S or not (loud or seconds > MAX_LEAD_S):
+                continue
+            started = True
+            skip = max(0, at - int(KEEP_S * rate)) if at > CLICK_S * rate else 0
+            yield _audio(data[skip * 2 * frame.num_channels :], frame)
+        if held is not None and not started:  # nothing but quiet: pass it on unchanged
+            yield _audio(data, held)
+
+
+def _audio(data: bytearray, like: rtc.AudioFrame) -> rtc.AudioFrame:
+    samples = len(data) // 2 // like.num_channels
+    return rtc.AudioFrame(bytes(data), like.sample_rate, like.num_channels, samples)

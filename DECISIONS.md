@@ -846,3 +846,24 @@ Template:
 - **Alternatives rejected:** a prompt rule to accept any words as a name (more prompt on every request, for a case no real caller produces).
 - **Not verified:** the edited scenario has not been run from start to finish, because the monthly LiveKit Inference credit ran out during these runs. The other scenarios still say "Test Patient" and could show the same miss.
 - **Lesson:** evaluations spend the same monthly credit ($2.50 on the Build plan) as live calls. Check the balance before a full run.
+
+## D-088 — Greet first, load the database behind the greeting
+- **Date:** 2026-12-20
+- **Phase:** 5 (product quality)
+- **Evidence:** every call, not only simulated ones, opened the database (1.8 to 3.2 s from a PC) and then asked the model for a greeting before the caller heard anything. Neon has needed up to 13 s to connect, once 106 s: that would have been silence. The README said production was not exposed. That was wrong.
+- **Decision:** the greeting is fixed text spoken by code as soon as the session starts. The clinic's name comes from the seed data. The database opens meanwhile, and the full prompt replaces the base prompt when it is ready. The model's first answer waits for the clinic facts, so it can never answer without them. A caller who speaks before that hears "one moment". After 15 s the agent says that scheduling is unavailable. Connections are closed even if the caller hangs up while they open.
+- **Alternatives rejected:** a faster seed only (real calls would still wait); keeping a pool open per worker (asyncpg pools belong to one event loop, and each call has its own); letting the model answer early (it would not know the doctors or today's date).
+- **Measured (real database, model and voice, 5 calls each):** first sound after 1.38 s median instead of 3.69 s. The old figure includes Groq instead of Gemma, because the LiveKit credit was used up.
+- **Trade-off:** the greeting is the same on every call. If the live clinic name is changed in the database only, the greeting keeps the seed file's name until the next deploy.
+- **Simulator:** the greeting no longer waits for the simulated schema, which was the likely cause of "agent went silent for 30 s". Not rerun: the monthly audio allowance is used up.
+
+## D-089 — Measure as a caller; start each reply at its first word; a backup for speech to text
+- **Date:** 2026-12-20
+- **Phase:** 5 (latency, reliability)
+- **Evidence (latency):** the README said the simulator heard a steady extra 1.2 to 1.5 s on every turn. That compared medians of different turns: all turns for the caller, only turns without tools for the agent. On turns with both figures the gap was mostly 0.4 to 1.1 s. `scripts/caller_latency.py` then measured 0.88 s. Aura-2 puts about 0.3 s of near-silence, sometimes after a faint click, before the first word, and our figure counted that as speaking.
+- **Decision (latency):** `skip_lead_in` drops the quiet part at the start of every reply, keeping 60 ms before the first word. Later pauses are untouched. Gap 0.55 s after. Full table in LATENCY_LOG.md.
+- **Evidence (reliability):** with the monthly LiveKit credit used up, speech to text is refused (429) and the session closed about 2 s into every call to the deployed agent. The model had a fallback, speech to text had none.
+- **Decision (reliability):** `FallbackAdapter([LiveKit Inference, Deepgram direct])`, the same Nova-3 with the same settings, no retry. Seen working under the real 429 on every test call in this entry.
+- **Alternatives rejected:** shortening the turn-end wait to hide the gap (it would cut callers off); another voice (a new sound for the owner to approve); always using Deepgram directly (0.2 s slower transcripts, D-051).
+- **Checked:** 12 of 12 real clips transcribed the same before and after the cut, so no first word is lost.
+- **Cost:** the agent's own latency figure now starts at the first word, so new figures will read about 0.3 s higher than old ones for the same experience.

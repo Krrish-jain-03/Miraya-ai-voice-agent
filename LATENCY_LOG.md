@@ -269,3 +269,30 @@ These calls deliberately included more read-backs and interruptions than the 12-
 P50 **0.94 s** (target 0.8 s: missed). P95 **2.08 s** (target 1.5 s: missed). 35% of turns were under 0.8 s and 80% under 1.5 s. Plain turns 0.85 / 1.74 s (n 131), tool turns 1.32 / 2.58 s (n 69). The runs used three versions; 8 interrupted tool turns have no timing. Of the 39 turns of 1.5 s or more, 24 were tool turns.
 
 Stages over the same 200 turns, P50 / P95 (they overlap, so they do not add up): speech to text 0.20 / 0.42 s, end of turn 0.37 / 1.20 s, model first token 0.15 / 0.61 s (n 165), text to speech first byte 0.35 / 0.59 s. 56% of turns were under 1 s. (2026-12-20, same rows recomputed.)
+
+## What the caller hears (2026-12-20)
+
+`scripts/caller_latency.py` joins a LiveKit room as a caller, plays five recorded questions and times the gap
+from its last sound to the first word back. The agent's own `heard_after` for the same turns comes from
+`logs/metrics.jsonl`. Both ran on one PC in India through LiveKit Cloud, so they share a clock. The order was
+alternated (A, B, A, B), two calls each time.
+
+| | A: voice as received | B: silence before the first word cut (D-089) |
+|---|---|---|
+| Calls / turns | 4 / 20 | 4 / 20 |
+| Gap, caller minus agent: median (range) | 0.88 (0.77-1.19) | 0.55 (0.45-0.60) |
+| Agent's own figure, median | 1.25 | 1.53 |
+| Caller's wait, no tool, median | 2.11 | 1.96 |
+| Caller's wait, with a tool, median | 2.14 | 2.20 |
+| Greeting after joining, median | 2.41 | 2.49 |
+
+- **Where the 0.55 s goes:** one trip through LiveKit Cloud took 0.17 s (8 tones, two clients on this PC). A reply
+  needs two trips, so about 0.34 s. Another 0.06 s is the margin kept before the first word, and the agent marks the
+  end of speech 0.03-0.07 s late. The remaining 0.1 s or so is not explained.
+- **Real gain for the caller:** about 0.15 s on simple replies, none visible on tool replies. Most of the smaller gap is
+  the agent's figure becoming honest: it used to start at the silence, now it starts at the word.
+- **So the older tables in this file are about 0.3 s better than what was audible.**
+- **Do not compare these waits with the 200-turn table.** The LiveKit credit was used up, so every reply came from the
+  fallbacks (Groq, Deepgram direct), and the agent ran on a PC, not in the cloud. Only A against B is a fair comparison.
+- **Asleep:** the first call to the deployed agent (old code) was answered after 19.5 s.
+- **Not measured yet:** the deployed agent with this code on Gemma. Run `scripts/caller_latency.py` after the credit resets.

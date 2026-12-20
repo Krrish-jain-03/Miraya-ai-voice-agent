@@ -27,6 +27,14 @@ something is wrong, just interrupt: it stops, fixes the detail and reads the new
 was cut off, a "yes" does not count and Miraya reads it again, so you never agree to something you did not
 hear. In live test calls this stopped all 5 confirmations that came after a cut-off read-back.
 
+**If the main model is slow, a backup takes over.** Gemma 4 31B writes Miraya's replies, and its first words
+usually arrive in well under a second. If nothing has arrived after 2.5 seconds, or Gemma fails before answering,
+Miraya stops waiting and sends the same conversation to the backup model, Groq gpt-oss-120b. The caller does
+not have to repeat anything: the backup sees everything said so far and uses the same tools and the same
+safety checks. It then stays for the rest of that call, so the caller never hears two models taking turns,
+and the next call starts on Gemma again. Speech to text has a backup too: the same Deepgram model, reached
+directly instead of through LiveKit.
+
 **Callers who need a person (D-081)** get a stored call-back request instead of a repeated refusal: name,
 phone number and a topic category (never the caller's question). The front desk lists them with
 `scripts/callbacks.py`.
@@ -57,22 +65,20 @@ that use a tool take about half a second longer, because Miraya checks the real 
 The steps inside a reply overlap, so they do not add up to the total. The longest wait is on purpose: if a
 sentence sounds unfinished, Miraya waits up to about 1.2 seconds so it does not cut the caller off.
 
-**Tests:** every push runs `ruff check .` and the full pytest suite (806 tests) on GitHub Actions, against a throwaway
+**What the caller hears.** These times are taken inside the agent, when its audio starts. We also called it
+from outside as a real caller, and the first word arrived about 0.9 seconds after that point. About 0.3 seconds
+of it was silence at the start of every voice clip, which Miraya now skips. The gap is down to about
+0.55 seconds, and most of that is the sound travelling over the internet and back
+([how we measured it](LATENCY_LOG.md#what-the-caller-hears-2026-12-20)).
+
+**Tests:** every push runs `ruff check .` and the full pytest suite (823 tests) on GitHub Actions, against a throwaway
 PostgreSQL 18. No API key is needed, and a skipped test fails the job [D-084]. Locally the same suite runs on Neon.
 
 ## Known gaps
 
-- **The simulator hears more latency than the agent reports.** On audio simulations the caller heard a
-  median of 2.5 to 3.2 s on every turn, while the agent's own figure on the same runs was about 1.3 s
-  and its stage timings summed to about 1.2 s. The gap is a steady 1.2 to 1.5 s on every turn, not only
-  on tool turns, so it does not come from our pipeline stages. We have not found its source (simulator
-  caller-side timing, audio transport, or both), so we quote only the agent-side figure above.
-- **Audio simulation startup race (simulation only).** About a third of audio simulation runs ended
-  with "agent went silent for 30 s" and no conversation, on clean and noisy audio alike. The likely
-  cause is that each simulated call built its database for about 9 s before greeting, while the
-  simulator speaks first after about 10 s of silence. Startup is now about 4.6 s and a 3-run probe passed
-  3/3 (2/3 before), which is suggestive and not proof. Real calls do not build a database, so
-  production is not exposed.
+- **The first call after a quiet period is slow to answer.** The free hosting plan puts the agent to sleep
+  when nobody is calling, and waking it took about 20 s in our test. Once it is awake, a call is answered
+  in about 2.5 s. A paid plan keeps it awake.
 - **Spoken read-backs are long.** A full read-back takes about 10 to 17 s. Reading the phone number in
   groups saves only about 0.5 s (measured, D-082), so digits stay separate. The caller can interrupt.
 - **A truncated caller turn** (speech-to-text cut it to "doctor") produced an invented doctor name once in
@@ -82,48 +88,18 @@ PostgreSQL 18. No API key is needed, and a skipped test fails the job [D-084]. L
 - **No live transfer.** A caller who wants a person gets a call-back request, not a connected call.
 - English only. Hindi/Hinglish and SIP telephony (Telnyx) were not built.
 
-## Run it
-
-Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), the LiveKit CLI (`lk`), a Neon database,
-and LiveKit Cloud and Deepgram keys. Copy `.env.example` to `.env` and fill it in (never commit it).
-
-```bash
-uv sync
-uv run python src/db/migrate.py            # create the schema
-uv run python src/db/seed.py               # load clinic data from seed_data.json
-uv run python src/agent.py console         # talk to it in the terminal
-uv run pytest && uv run ruff check .       # tests and lint
-```
-
-Evaluation:
-
-```bash
-uv run python src/evals/run.py --help                         # text-mode suite, final-state grading
-uv run python src/evals/make_sim_yaml.py logs/sim/all.yaml    # YAML for lk agent simulate
-lk agent simulate text --scenarios logs/sim/all.yaml --concurrency 2 src/agent.py
-lk agent simulate audio --scenarios logs/sim/all.yaml --concurrency 2 src/agent.py
-uv run python scripts/sweep_schemas.py [--drop]               # remove leftovers of crashed runs
-uv run python scripts/latency_report.py                       # latency tables from logs/metrics.jsonl
-```
-
-Use `--concurrency 2` for simulations: higher values hit the gateway's low-priority limit.
-
-Deploy: the [Dockerfile](Dockerfile) follows LiveKit's uv template (D-056); secrets are injected by
-LiveKit Cloud at runtime, not baked into the image. `lk agent deploy` builds and ships it. The image has
-been built and run by LiveKit Cloud; it has not been built with a local Docker.
-
 ## Where things are
 
 | Path | What it holds |
 |---|---|
 | `src/agent.py` | Session wiring: VAD, turn detection, STT, TTS, LLM fallback, metrics |
-| `src/tts_pool.py` | Spare text-to-speech connections, so a discarded draft does not delay the reply (D-082) |
+| `src/tts_pool.py` | Voice output: spare connections (D-082), and replies that start at the first word (D-089) |
 | `src/receptionist.py` | Prompt, tools, call state, model factory (`_GroqLLM` strips Gemma's extras from history, D-071) |
 | `src/tools/` | Availability, booking, cancel, reschedule, doctor lookup: plain async functions over asyncpg |
 | `src/db/` | Schema, migration, seed data (clinics are rows, not code) |
 | `src/evals/` | Scenario files, text-mode runner, throwaway schema pool, simulation YAML builder |
 | `src/sim_wiring.py` | Seeds a scenario's database and grades the final state under `lk agent simulate` |
-| `scripts/` | Latency report, cloud metrics download, the front desk's call-back list, schema cleanup |
+| `scripts/` | Latency report, latency as heard by a caller, cloud metrics download, the front desk's call-back list, schema cleanup |
 | `tests/` | The pytest suite (real database, throwaway schemas) |
 | `.github/workflows/ci.yml` | Lint and the full test suite on every push |
 | `DECISIONS.md` | Every trade-off: decision, alternatives rejected, why, measured impact |

@@ -23,7 +23,17 @@ def test_default_is_livekit_inference(monkeypatch):
     """D-051: Inference won the D-049 A/B (final transcript P50 0.30 s against 0.49 s)."""
     monkeypatch.delenv("STT_PATH", raising=False)
     stt, path = make_stt()
-    assert path == "inference" and isinstance(stt, inference.STT)
+    assert path == "inference" and isinstance(stt._stt_instances[0], inference.STT)
+
+
+def test_a_refused_speech_to_text_has_a_second_road_with_the_same_settings(monkeypatch):
+    """D-089: LiveKit answered 429 (credit used up) and the call was dropped after 2 s."""
+    monkeypatch.delenv("STT_PATH", raising=False)
+    stt, _ = make_stt()
+    backup = stt._stt_instances[1]
+    assert isinstance(backup, deepgram.STT) and backup.model == "nova-3"
+    assert backup._opts.numerals is True and stt._max_retry_per_stt == 0
+    assert stt.capabilities.streaming and stt.capabilities.interim_results  # early drafts need it
 
 
 def test_the_plugin_stays_available_as_the_fallback(monkeypatch):
@@ -35,9 +45,10 @@ def test_the_plugin_stays_available_as_the_fallback(monkeypatch):
 def test_inference_path_uses_the_same_model_with_numerals(monkeypatch):
     monkeypatch.setenv("STT_PATH", " Inference ")
     stt, path = make_stt()
-    assert path == "inference" and isinstance(stt, inference.STT)
-    assert stt.model == "deepgram/nova-3"
-    assert stt._opts.extra_kwargs.get("numerals") is True
+    main = stt._stt_instances[0]
+    assert path == "inference" and isinstance(main, inference.STT)
+    assert main.model == "deepgram/nova-3"
+    assert main._opts.extra_kwargs.get("numerals") is True
 
 
 def test_a_typo_fails_at_start_instead_of_silently_using_a_default(monkeypatch):

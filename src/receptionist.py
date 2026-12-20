@@ -42,6 +42,7 @@ from tools.lookup import (
     route_condition,
     say_date,
 )
+from tts_pool import skip_lead_in
 
 logger = logging.getLogger("receptionist")
 
@@ -103,6 +104,11 @@ DOWN_NOTICE = (
     "The scheduling system is unavailable right now. Apologise, say you cannot check, book or "
     "change appointments at the moment, and ask the caller to try again shortly. Never pretend."
 )
+DOWN_SAID = (
+    "I'm sorry, our scheduling system is not available right now, so I cannot check or change "
+    "appointments. Please try again in a little while."
+)
+OPEN_LIMIT_S = 15  # D-088: Neon usually opens in 1 to 3 s; past this, say so instead of silence
 SPOKEN_JUNK = re.compile(r"\.{2,}|\u2026")  # runs of dots: the model sometimes pads with them
 ODD_SPACES = re.compile("[\u00a0\u2009\u202f]")  # non-breaking spaces the model puts in times
 
@@ -303,11 +309,22 @@ def prompt_block(clinic: Clinic, today: date) -> str:
             f"Today is {say_date(today)} {today.year}.")  # fmt: skip
 
 
-async def instructions_for(state: CallState) -> tuple[str, asyncpg.Pool | None]:
+async def close_call(state: CallState) -> None:
+    """Give the connections back however the call ended, even while they were still opening."""
+    if not state.ready.done():
+        state.ready.cancel()
+    elif not state.ready.cancelled() and state.ready.exception() is None:
+        await state.ready.result()[0].close()
+
+
+async def instructions_for(
+    state: CallState, limit: float = OPEN_LIMIT_S
+) -> tuple[str, asyncpg.Pool | None]:
     """Prompt for this call. If the database is down, a prompt that says so instead of crashing."""
     try:
-        pool, clinic = await state.ready
-    except Exception:  # any startup failure: stay on the line and be honest
+        # shield: a tool may still be waiting for the same task when this one gives up
+        pool, clinic = await asyncio.wait_for(asyncio.shield(state.ready), limit)
+    except Exception:  # too slow, or any startup failure: stay on the line and be honest
         logger.exception("could not open the clinic database")
         return f"{BASE_INSTRUCTIONS} {DOWN_NOTICE}", None
     return f"{BASE_INSTRUCTIONS} {prompt_block(clinic, today_in(clinic))}", pool
@@ -539,10 +556,30 @@ async def stage(ctx: RunContext[CallState], make, patient: str = "") -> None:
 
 
 class Receptionist(Agent):
-    def __init__(self, instructions: str) -> None:
+    def __init__(self, instructions: str, facts: asyncio.Task | None = None) -> None:
         super().__init__(instructions=instructions)
+        self._facts = facts  # resolves to (full prompt, pool); None: `instructions` is complete
+
+    async def _with_clinic_facts(self, chat_ctx):
+        """D-088: the greeting does not wait for the database, but the model's first answer does,
+        so it never replies without the clinic facts. Later turns find them in place already."""
+        if self._facts is None or chat_ctx is None:
+            return chat_ctx
+        prompt, _ = await asyncio.shield(self._facts)  # a discarded draft must not cancel it
+        i = next((i for i, m in enumerate(chat_ctx.items)
+                  if m.type == "message" and m.role == "system"), None)  # fmt: skip
+        if i is None or chat_ctx.items[i].text_content == prompt:
+            return chat_ctx
+        chat_ctx = chat_ctx.copy()
+        chat_ctx.items[i] = chat_ctx.items[i].model_copy(update={"content": [prompt]})
+        return chat_ctx
+
+    async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        if self._facts is not None and not self._facts.done():  # rare: spoke before it opened
+            self.session.say(FILLER_CHECK, add_to_chat_ctx=False)
 
     async def llm_node(self, chat_ctx, tools, model_settings):
+        chat_ctx = await self._with_clinic_facts(chat_ctx)
         if chat_ctx is not None and asked_twice_what_to_change(chat_ctx.items):
             chat_ctx = chat_ctx.copy()  # for this reply only: the call's own history is unchanged
             chat_ctx.add_message(role="system", content=(
@@ -596,7 +633,7 @@ class Receptionist(Agent):
             async for chunk in text:
                 yield speakable(chunk)
 
-        return Agent.default.tts_node(self, cleaned(), model_settings)
+        return skip_lead_in(Agent.default.tts_node(self, cleaned(), model_settings))
 
     @function_tool
     async def find_doctor_for(

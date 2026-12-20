@@ -1,6 +1,7 @@
 """Voice pipeline: Deepgram STT -> Gemma 4 (Groq fallback) -> Deepgram TTS, over LiveKit WebRTC."""
 
 import asyncio
+import json
 import logging
 import os
 
@@ -18,14 +19,20 @@ from livekit.agents import (
     inference,
     room_io,
 )
+from livekit.agents.stt import FallbackAdapter
 from livekit.plugins import ai_coustics, deepgram, silero
 
 import sim_wiring
+from db.seed import SEED_FILE
 from metrics_logger import attach_metrics_logger
 from receptionist import (
+    BASE_INSTRUCTIONS,
+    DOWN_SAID,
+    OPEN_LIMIT_S,
     CallState,
     Receptionist,
     attach_silence_guard,
+    close_call,
     instructions_for,
     make_session_llm,
     open_call,
@@ -47,6 +54,14 @@ def prewarm(proc: JobProcess) -> None:
     """Once per worker process, before any call: the VAD model is read-only, so every call in
     this process shares it instead of loading its own while the caller waits (D-056)."""
     proc.userdata["vad"] = silero.VAD.load(min_silence_duration=VAD_SILENCE_S)
+    proc.userdata["greeting"] = make_greeting()
+
+
+def make_greeting() -> str:
+    """D-088: the first words of a call, ready before any database or model is. The clinic's name
+    comes from the seed data shipped with the agent (rule 9: data, not code)."""
+    clinic = json.loads(SEED_FILE.read_text(encoding="utf-8"))["clinics"][0]["name"]
+    return f"Hello, thank you for calling {clinic}. How can I help you today?"
 
 
 server = AgentServer(setup_fnc=prewarm)
@@ -73,14 +88,16 @@ def make_tts():
 
 def make_stt():
     """The same Nova-3 model through LiveKit Inference (default since D-051: final transcript
-    0.30 s against 0.49 s at P50 in the D-049 A/B) or directly with our Deepgram key (plugin,
-    the fallback). Returns (stt, path)."""
+    0.30 s against 0.49 s at P50 in the D-049 A/B), then Deepgram with our own key if that fails.
+    STT_PATH=plugin uses only the second road. Returns (stt, path)."""
     path = _path("STT_PATH", "inference")
-    if path == "inference":
-        stt = inference.STT("deepgram/nova-3", language="en", extra_kwargs={"numerals": True})
-    else:
-        stt = deepgram.STT(model="nova-3", language="en", numerals=True)  # digits, not words
-    return stt, path
+    direct = deepgram.STT(model="nova-3", language="en", numerals=True)  # digits, not words
+    if path == "plugin":
+        return direct, path
+    main = inference.STT("deepgram/nova-3", language="en", extra_kwargs={"numerals": True})
+    # D-089: the same model by the other road when the first one fails. Without it, a used-up
+    # LiveKit credit (429) closed the session about 2 s into every call. No retry: switch at once.
+    return FallbackAdapter([main, direct], attempt_timeout=5, max_retry_per_stt=0), path
 
 
 def make_room_options() -> room_io.RoomOptions:
@@ -156,16 +173,16 @@ async def entrypoint(ctx: JobContext) -> None:
         ctx.add_shutdown_callback(delete_room)
         ctx.shutdown(reason=ev.reason.value)
 
-    instructions, pool = await instructions_for(state)  # normally ready long before this line
-    if pool is not None:
-        ctx.add_shutdown_callback(pool.close)
-    await session.start(
-        room=ctx.room, agent=Receptionist(instructions), room_options=make_room_options()
-    )
-    greeting = "Greet the caller and ask how you can help."
+    # D-088: answer first, load later. The caller hears the greeting while the database opens.
+    facts = asyncio.create_task(instructions_for(state, 90 if sim else OPEN_LIMIT_S))
+    ctx.add_shutdown_callback(lambda: close_call(state))
+    agent = Receptionist(BASE_INSTRUCTIONS, facts)
+    await session.start(room=ctx.room, agent=agent, room_options=make_room_options())
+    session.say(ctx.proc.userdata["greeting"])
+    instructions, pool = await facts
+    await agent.update_instructions(instructions)
     if pool is None:  # database down: say so before the caller spends effort on details
-        greeting = "Greet the caller, then say at once that scheduling is unavailable right now."
-    await session.generate_reply(instructions=greeting)
+        session.say(DOWN_SAID)
 
 
 if __name__ == "__main__":
