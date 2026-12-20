@@ -44,5 +44,10 @@ jobs:
         run: |
           uv run python src/db/migrate.py
           uv run python src/db/seed.py
-      - name: Tests
-        run: uv run pytest -q -rs
+      # Database tests skip themselves when there is no database, which would look green here.
+      - name: Tests (a skipped test fails the job)
+        shell: bash # turns on pipefail, so a pytest failure is not hidden by tee
+        run: |
+          uv run pytest -q -rs | tee pytest.txt
+          echo "::notice title=pytest::$(tail -n 1 pytest.txt)"
+          ! grep -q "^SKIPPED" pytest.txt
