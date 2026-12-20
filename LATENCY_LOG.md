@@ -267,3 +267,5 @@ These calls deliberately included more read-backs and interruptions than the 12-
 ### Final latency statement (last 3 cloud runs, 2026-12-18 to 19, 200 timed turns)
 
 P50 **0.94 s** (target 0.8 s: missed). P95 **2.08 s** (target 1.5 s: missed). 35% of turns were under 0.8 s and 80% under 1.5 s. Plain turns 0.85 / 1.74 s (n 131), tool turns 1.32 / 2.58 s (n 69). The runs used three versions; 8 interrupted tool turns have no timing. Of the 39 turns of 1.5 s or more, 24 were tool turns.
+
+Stages over the same 200 turns, P50 / P95 (they overlap, so they do not add up): speech to text 0.20 / 0.42 s, end of turn 0.37 / 1.20 s, model first token 0.15 / 0.61 s (n 165), text to speech first byte 0.35 / 0.59 s. 56% of turns were under 1 s. (2026-12-20, same rows recomputed.)

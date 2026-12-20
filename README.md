@@ -11,8 +11,8 @@ Inference (Groq gpt-oss-120b as fallback) and Neon PostgreSQL. Everything ran on
 
 > **Read this first: the latency target is not met.** The goals were a median of 0.8 s and a P95 of
 > 1.5 s from the end of the caller's speech to the first audible byte. Over the last 200 measured live
-> turns the median is **0.94 s** and the P95 **2.08 s**. Turns that need no tool meet the median goal on
-> v1.0 (0.72 s, 18 turns). See [Results](#results) and [Known gaps](#known-gaps).
+> turns the median is **0.94 s** and the P95 **2.08 s**. See [Results](#results)
+> and [Known gaps](#known-gaps).
 
 ## Architecture
 
@@ -38,30 +38,29 @@ phone number and a topic category (never the caller's question). The front desk 
 
 ## Results
 
-Every number below comes from a run recorded in [DECISIONS.md](DECISIONS.md) (decision id in brackets).
+### Latency
 
-**Latency** (live calls on LiveKit Cloud, agent in India; definition: end of the caller's speech to the
-first audible byte, measured on the agent):
+How long a caller waits, from the moment they stop speaking until Miraya starts to answer. Measured on 200
+turns of live calls ([full log](LATENCY_LOG.md)).
 
-| | Turns | Median | P95 |
-|---|---|---|---|
-| **All turns, last 3 runs (2026-12-18 and 19)** | 200 | **0.94 s** | **2.08 s** |
-| No tool call | 131 | 0.85 s | 1.74 s |
-| Tool turns | 69 | 1.32 s | 2.58 s |
-| v1.0 only, all turns [D-083] | 34 | 0.89 s | 2.22 s |
-| v1.0, no tool call | 18 | 0.72 s | 1.38 s |
-| v1.0, tool turns | 16 | 1.44 s | 2.58 s |
-| Before this tuning (35 turns) [D-065] | 35 | 1.28 s | 3.27 s |
+| What we measured | P50 (typical) | P95 (slowest 5% start here) |
+|---|---|---|
+| **All replies** | **0.94 s** | **2.08 s** |
+| Replies without a tool (simple talk) | 0.85 s | 1.74 s |
+| Replies with a tool (check, book, move, cancel) | 1.32 s | 2.58 s |
 
-The three runs used three versions of the agent, and 8 interrupted tool turns have no timing. A P95 over
-34 turns rests on 2 turns, so the 200-turn row is the one to quote.
+| Inside one reply | P50 | P95 |
+|---|---|---|
+| Speech to text | 0.20 s | 0.42 s |
+| Knowing the caller has finished | 0.37 s | 1.20 s |
+| Language model, first word | 0.15 s | 0.61 s |
+| Text to speech, first sound | 0.35 s | 0.59 s |
 
-**Where the slow turns go** (39 of 200 took 1.5 s or more): 24 are tool turns, which wait for a database call
-and often a second model pass. 16 turns waited at least 1.15 s for the caller to continue: the agent
-waits up to about 1.2 s when a sentence sounds unfinished, so it does not cut off someone reading a phone
-number in groups. Those turns had a median of 2.02 s. The two groups overlap.
+More than half of the replies start in under a second, and 8 out of 10 start within 1.5 seconds. Replies
+that use a tool take about half a second longer, because Miraya checks the real clinic schedule first.
 
-The full before/after history of every tuning step is in [LATENCY_LOG.md](LATENCY_LOG.md).
+The steps inside a reply overlap, so they do not add up to the total. The longest wait is on purpose: if a
+sentence sounds unfinished, Miraya waits up to about 1.2 seconds so it does not cut the caller off.
 
 **Tests:** every push runs `ruff check .` and the full pytest suite (806 tests) on GitHub Actions, against a throwaway
 PostgreSQL 18. No API key is needed, and a skipped test fails the job [D-084]. Locally the same suite runs on Neon.
